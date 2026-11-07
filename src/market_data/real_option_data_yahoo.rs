@@ -360,7 +360,7 @@ mod tests {
         let response=format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
         let handle=tokio::spawn(async move {
             let (mut socket,_)=tokio::time::timeout(std::time::Duration::from_secs(5),listener.accept()).await.unwrap().unwrap();
-            let mut request=vec![0;4096];socket.read(&mut request).await.unwrap();
+            let mut request=vec![0;4096];let _=socket.read(&mut request).await.unwrap();
             socket.write_all(response.as_bytes()).await.unwrap();
         });
         (url,handle)
