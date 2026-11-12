@@ -427,7 +427,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         block_long_premium:      true,
         max_portfolio_delta_pct: 0.003,
         protected_equity:        protected_equity_set.clone(),
-        max_risk_per_symbol_pct: 0.06,
+        max_risk_per_symbol_pct: bot_cfg.max_risk_per_symbol_pct,
     };
     // Re-entry cooldown: after closing a position, block new entries for 5 min
     let mut cooldown = CooldownTracker::new(300);

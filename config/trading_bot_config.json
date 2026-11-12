@@ -12,6 +12,7 @@
     "profit_target_pct":    0.10,
     "credit_target_pct":    0.00,
     "roll_before_dte":      0,
+    "max_risk_per_symbol_pct": 0.00,
     "stop_loss_pct":        5.00,
     "max_position_days":    45,
     "min_vol_percentile":   0.05,

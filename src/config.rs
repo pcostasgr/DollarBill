@@ -239,6 +239,10 @@ pub struct BotRuntimeConfig {
     /// Set to 0 to disable.
     #[serde(default = "BotRuntimeConfig::default_roll_before_dte")]
     pub roll_before_dte: u32,
+    /// Force-close any short leg whose notional (strike x qty x 100) exceeds
+    /// this fraction of equity. Set to 0.0 to disable.
+    #[serde(default = "BotRuntimeConfig::default_max_risk_per_symbol_pct")]
+    pub max_risk_per_symbol_pct: f64,
     /// Which connector to use for fetching spot price during background
     /// Heston recalibration.  Defaults to `"alpaca"`.
     /// Set to `"yahoo"` to use Yahoo Finance (no API key required).
@@ -267,6 +271,7 @@ impl BotRuntimeConfig {
     fn default_max_rolls()             -> u32  { 2    }
     fn default_credit_target_pct()     -> f64  { 0.50 }
     fn default_roll_before_dte()       -> u32  { 21   }
+    fn default_max_risk_per_symbol_pct() -> f64 { 0.06 }
 }
 
 impl Default for BotRuntimeConfig {
@@ -288,6 +293,7 @@ impl Default for BotRuntimeConfig {
             max_rolls:            Self::default_max_rolls(),
             credit_target_pct:    Self::default_credit_target_pct(),
             roll_before_dte:      Self::default_roll_before_dte(),
+            max_risk_per_symbol_pct: Self::default_max_risk_per_symbol_pct(),
             spot_price_source:    SpotPriceSource::default(),
             protected_equity:     Vec::new(),
         }
