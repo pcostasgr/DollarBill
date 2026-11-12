@@ -414,8 +414,8 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         bot_cfg.protected_equity.iter().cloned().collect();
     // ── Shared position management config (mirrors entry-guard thresholds) ─
     let mgmt_config = ManagementConfig {
-        credit_target_pct:       0.50,
-        roll_before_dte:         21,
+        credit_target_pct:       bot_cfg.credit_target_pct,
+        roll_before_dte:         bot_cfg.roll_before_dte,
         max_rolls:               bot_cfg.max_rolls,
         roll_dte_days:           bot_cfg.roll_dte_days,
         risk_free_rate:          0.045,

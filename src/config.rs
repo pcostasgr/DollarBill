@@ -231,6 +231,14 @@ pub struct BotRuntimeConfig {
     /// bot stops rolling and lets the ITM-proximity close handle it.
     #[serde(default = "BotRuntimeConfig::default_max_rolls")]
     pub max_rolls: u32,
+    /// Close when this fraction of the entry credit has been captured
+    /// (BSM-repriced). Set to 0.0 to disable.
+    #[serde(default = "BotRuntimeConfig::default_credit_target_pct")]
+    pub credit_target_pct: f64,
+    /// Roll/close positions with this many days or fewer to expiry.
+    /// Set to 0 to disable.
+    #[serde(default = "BotRuntimeConfig::default_roll_before_dte")]
+    pub roll_before_dte: u32,
     /// Which connector to use for fetching spot price during background
     /// Heston recalibration.  Defaults to `"alpaca"`.
     /// Set to `"yahoo"` to use Yahoo Finance (no API key required).
@@ -257,6 +265,8 @@ impl BotRuntimeConfig {
     fn default_roll_trigger_pct()      -> f64  { 0.05 }
     fn default_roll_dte_days()         -> u32  { 30   }
     fn default_max_rolls()             -> u32  { 2    }
+    fn default_credit_target_pct()     -> f64  { 0.50 }
+    fn default_roll_before_dte()       -> u32  { 21   }
 }
 
 impl Default for BotRuntimeConfig {
@@ -276,6 +286,8 @@ impl Default for BotRuntimeConfig {
             roll_trigger_pct:     Self::default_roll_trigger_pct(),
             roll_dte_days:        Self::default_roll_dte_days(),
             max_rolls:            Self::default_max_rolls(),
+            credit_target_pct:    Self::default_credit_target_pct(),
+            roll_before_dte:      Self::default_roll_before_dte(),
             spot_price_source:    SpotPriceSource::default(),
             protected_equity:     Vec::new(),
         }
