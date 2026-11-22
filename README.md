@@ -70,6 +70,7 @@ No traditional programming sessions. Just prompts, iterations, and Rust. 🚀
 - **Email Alerts**: `lettre`-powered SMTP alerts — circuit-breaker trips, daily-loss warnings (configurable threshold, default 80%), order fills, and stream disconnects; STARTTLS/SMTPS support; password via `DOLLARBILL_SMTP_PASSWORD` env var
 - **Containerised Deployment**: multi-stage `Dockerfile` + `docker-compose.yml` for unattended server operation; `deploy/dollarbill.service` systemd unit (Linux) and `deploy/dollarbill-task.xml` Windows Task Scheduler definition; `scripts/start_bot.ps1` helper loads `.env`, validates credentials, tees output to `data/logs/`
 - **Backtesting**: Historical strategy evaluation with P&L tracking and annualised Sharpe and Sortino ratios
+- **QuantLib Comparison**: `scripts/quantlib_compare.py` + `examples/quantlib_bench.rs` — see [report](docs/QUANTLIB_COMPARISON_REPORT.md) (BSM ~320× faster, Heston ~27× faster, American binomial ~1.4× slower)
 - **QuantLib Validator**: `py/validate_pricing.py` cross-validates BSM, Heston GL-64/128, and American binomial pricing against QuantLib v1.41; `--speed` flag benchmarks Rust vs Python timings
 - **Stock Classification**: Basic personality-driven strategy selection (3 types)
 - **Short Options**: SellCall and SellPut support for premium collection strategies
@@ -722,6 +723,7 @@ trade_audit.csv                         # Runtime: append-only audit log
 - **[Alpaca Integration](docs/alpaca-guide.md)** — Paper trading setup and API usage
 - **[Backtesting Guide](docs/backtesting-guide.md)** — Strategy testing methodology
 - **[Implementation Details](docs/implementation-summary.md)** — Technical documentation
+- **[QuantLib Comparison Report](docs/QUANTLIB_COMPARISON_REPORT.md)** — Accuracy and speed vs QuantLib 1.41 (BSM, American, Heston)
 - **Inline comments** — Throughout source code
 - **Example programs** — Demonstrative usage in `examples/`
 

@@ -46,6 +46,7 @@ historical and were not recertified by this baseline.
 - **[Test Implementation Summary](test-implementation-summary.md)** - Historical test results and coverage; current results are in the baseline guide
 - **[Failed Tests Analysis](failed-tests-analysis.md)** - Resolved test issues and mathematical explanations
 - **[Benchmark Summary](benchmarks/SUMMARY.md)** - Criterion benchmarks with QuantLib cross-validation ⭐ UPDATED
+- **[QuantLib Comparison Report](QUANTLIB_COMPARISON_REPORT.md)** - Nov 22 accuracy and speed comparison of BSM, American binomial and Heston against QuantLib 1.41 (`scripts/quantlib_compare.py`) 🆕
 
 ## 📂 Project Structure
 
