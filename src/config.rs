@@ -243,6 +243,16 @@ pub struct BotRuntimeConfig {
     /// this fraction of equity. Set to 0.0 to disable.
     #[serde(default = "BotRuntimeConfig::default_max_risk_per_symbol_pct")]
     pub max_risk_per_symbol_pct: f64,
+    /// Seconds to block re-entry on a symbol after closing its position.
+    #[serde(default = "BotRuntimeConfig::default_reentry_cooldown_secs")]
+    pub reentry_cooldown_secs: u64,
+    /// Minimum seconds a position is held before non-stop-loss exits may fire.
+    /// Set to 0 to disable.
+    #[serde(default)]
+    pub min_hold_secs: u64,
+    /// Maximum collateral per position as a percent of equity (30.0 = 30%).
+    #[serde(default = "BotRuntimeConfig::default_max_collateral_pct_per_position")]
+    pub max_collateral_pct_per_position: f64,
     /// Which connector to use for fetching spot price during background
     /// Heston recalibration.  Defaults to `"alpaca"`.
     /// Set to `"yahoo"` to use Yahoo Finance (no API key required).
@@ -272,6 +282,8 @@ impl BotRuntimeConfig {
     fn default_credit_target_pct()     -> f64  { 0.50 }
     fn default_roll_before_dte()       -> u32  { 21   }
     fn default_max_risk_per_symbol_pct() -> f64 { 0.06 }
+    fn default_reentry_cooldown_secs() -> u64 { 300 }
+    fn default_max_collateral_pct_per_position() -> f64 { 30.0 }
 }
 
 impl Default for BotRuntimeConfig {
@@ -294,6 +306,9 @@ impl Default for BotRuntimeConfig {
             credit_target_pct:    Self::default_credit_target_pct(),
             roll_before_dte:      Self::default_roll_before_dte(),
             max_risk_per_symbol_pct: Self::default_max_risk_per_symbol_pct(),
+            reentry_cooldown_secs: Self::default_reentry_cooldown_secs(),
+            min_hold_secs:        0,
+            max_collateral_pct_per_position: Self::default_max_collateral_pct_per_position(),
             spot_price_source:    SpotPriceSource::default(),
             protected_equity:     Vec::new(),
         }

@@ -38,7 +38,6 @@ use std::time::Instant;
 
 const VOL_SAMPLE_SECS: u64 = 20;
 const MAX_PLAUSIBLE_SIGMA: f64 = 3.0;
-const MAX_COLLATERAL_PCT_PER_POSITION: f64 = 30.0;
 
 /// Conservative collateral based on the resolved standard-contract payoff.
 /// Naked calls (including short straddles) are unsupported by this entry path.
@@ -430,7 +429,9 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         max_risk_per_symbol_pct: bot_cfg.max_risk_per_symbol_pct,
     };
     // Re-entry cooldown: after closing a position, block new entries for 5 min
-    let mut cooldown = CooldownTracker::new(300);
+    let mut cooldown = CooldownTracker::new(bot_cfg.reentry_cooldown_secs);
+    let min_hold_secs = bot_cfg.min_hold_secs as i64;
+    let max_collateral_pct = bot_cfg.max_collateral_pct_per_position;
 
     println!("📡 Connecting to Alpaca live stream for {} symbols...", symbols.len());
     // ── Options tier gate ─────────────────────────────────────────────────
@@ -760,6 +761,13 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                         }
 
                         if let Some(close_reason) = close_reason_opt {
+                                let held_secs = chrono::DateTime::parse_from_rfc3339(&pos.entry_date)
+                                    .map(|t| (Utc::now() - t.with_timezone(&Utc)).num_seconds())
+                                    .unwrap_or(i64::MAX);
+                                if held_secs < min_hold_secs && !entries_halted && !close_reason.contains("stop loss") {
+                                    debug!("Deferring close of {} ({}): held {}s < min_hold {}s", sym, close_reason, held_secs, min_hold_secs);
+                                    continue;
+                                }
                                 info!("Closing {} ({}): {}", sym, pos.strategy.as_deref().unwrap_or("?"), &close_reason);
                                 println!("  🔒 Closing {} — {}", sym, close_reason);
                                 if !dry_run {
@@ -931,10 +939,10 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                 Ok(cost) => cost,
                                 Err(e) => { warn!("Entry rejected [{}]: {}", sym, e); continue; }
                             };
-                            let qty = pm.collateralized_size(per_unit, MAX_COLLATERAL_PCT_PER_POSITION);
+                            let qty = pm.collateralized_size(per_unit, max_collateral_pct);
                             if qty <= 0 {
                                 warn!("No affordable entry size [{}]: collateral ${:.0}/unit exceeds {:.0}% of equity ${:.0} or buying power",
-                                    sym, per_unit, MAX_COLLATERAL_PCT_PER_POSITION, pm.capital());
+                                    sym, per_unit, max_collateral_pct, pm.capital());
                                 continue;
                             }
                             let decision = pm.can_take_collateralized_position(&sig.strategy_name, per_unit, qty);

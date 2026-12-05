@@ -137,17 +137,22 @@ pub(super) async fn close_tracked_position(client: &AlpacaClient, pos: &Position
     let symbols = if legs.is_empty() {
         vec![pos.occ_symbol.as_deref().unwrap_or(&pos.symbol).to_string()]
     } else { legs.into_iter().map(|l| l.occ_symbol).collect() };
+    let mut first_err = None;
     for symbol in symbols {
         if let Err(e) = client.close_position_and_wait(&symbol).await {
             // Confirm absence on the position endpoint itself: a 404 while
             // polling an order does not prove that the position is gone.
             match client.get_position(&symbol).await {
                 Err(check) if check.to_string().contains("404") => {},
-                _ => return Err(e),
+                _ => {
+                    // Keep closing remaining legs so a failed wing cannot strand the others.
+                    log::error!("Failed to close leg {}: {}", symbol, e);
+                    first_err.get_or_insert(e);
+                }
             }
         }
     }
-    Ok(())
+    match first_err { Some(e) => Err(e), None => Ok(()) }
 }
 
 #[cfg(test)]
