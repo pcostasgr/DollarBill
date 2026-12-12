@@ -430,6 +430,8 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     };
     // Re-entry cooldown: after closing a position, block new entries for 5 min
     let mut cooldown = CooldownTracker::new(bot_cfg.reentry_cooldown_secs);
+    // Symbols whose close failed; don't retry until the backoff elapses.
+    let mut close_backoff: HashMap<String, Instant> = HashMap::new();
     let min_hold_secs = bot_cfg.min_hold_secs as i64;
     let max_collateral_pct = bot_cfg.max_collateral_pct_per_position;
 
@@ -768,12 +770,16 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                     debug!("Deferring close of {} ({}): held {}s < min_hold {}s", sym, close_reason, held_secs, min_hold_secs);
                                     continue;
                                 }
+                                if close_backoff.get(&sym).is_some_and(|t| Instant::now() < *t) {
+                                    continue;
+                                }
                                 info!("Closing {} ({}): {}", sym, pos.strategy.as_deref().unwrap_or("?"), &close_reason);
                                 println!("  🔒 Closing {} — {}", sym, close_reason);
                                 if !dry_run {
                                     match close_tracked_position(&client, &pos).await {
                                         Ok(()) => {
                                             let _ = store.close_position(&sym).await;
+                                            close_backoff.remove(&sym);
                                             open_syms.remove(&sym);
                                             open_positions.remove(&sym);
                                         if let Ok(book) = marked_book(&open_positions, &risk_marks, Utc::now()) { pm.update_positions(book); }
@@ -781,7 +787,8 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                             println!("    Closed {}", sym);
                                         }
                                         Err(e) => {
-                                            error!("Close incomplete for {}: {}; keeping position tracked", sym, e);
+                                            error!("Close incomplete for {}: {}; keeping position tracked, retry in 15 min", sym, e);
+                                            close_backoff.insert(sym.clone(), Instant::now() + std::time::Duration::from_secs(900));
                                             circuit_broken = true;
                                         }
                                     }
