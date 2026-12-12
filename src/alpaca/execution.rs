@@ -129,30 +129,47 @@ pub(super) fn management_action(actions: &[ManagementAction], entries_halted: bo
     })
 }
 
-/// Close shorts before removing their hedges. Preserve local state if any
-/// close is rejected, partial, or unresolved, so later ticks can retry safely.
-pub(super) async fn close_tracked_position(client: &AlpacaClient, pos: &PositionRecord) -> Result<(), Box<dyn std::error::Error>> {
+/// Split a position into close phases: shorts (most negative first), then the
+/// longs that hedge them. A single-leg position is one phase.
+pub(super) fn close_phases(pos: &PositionRecord) -> Vec<Vec<String>> {
+    if pos.legs.is_empty() {
+        return vec![vec![pos.occ_symbol.as_deref().unwrap_or(&pos.symbol).to_string()]];
+    }
     let mut legs = pos.legs.clone();
     legs.sort_by(|a, b| a.qty.total_cmp(&b.qty));
-    let symbols = if legs.is_empty() {
-        vec![pos.occ_symbol.as_deref().unwrap_or(&pos.symbol).to_string()]
-    } else { legs.into_iter().map(|l| l.occ_symbol).collect() };
-    let mut first_err = None;
-    for symbol in symbols {
-        if let Err(e) = client.close_position_and_wait(&symbol).await {
-            // Confirm absence on the position endpoint itself: a 404 while
-            // polling an order does not prove that the position is gone.
-            match client.get_position(&symbol).await {
-                Err(check) if check.to_string().contains("404") => {},
-                _ => {
-                    // Keep closing remaining legs so a failed wing cannot strand the others.
-                    log::error!("Failed to close leg {}: {}", symbol, e);
-                    first_err.get_or_insert(e);
+    let (shorts, longs): (Vec<_>, Vec<_>) = legs.into_iter().partition(|l| l.qty < 0.0);
+    [shorts, longs].into_iter()
+        .filter(|phase| !phase.is_empty())
+        .map(|phase| phase.into_iter().map(|l| l.occ_symbol).collect())
+        .collect()
+}
+
+/// Close shorts before removing their hedges. Within a phase, keep closing
+/// after a failure so one bad leg cannot strand its siblings; but if any short
+/// is still open, leave every long in place so no short is ever left naked.
+/// Preserve local state on any failure so later ticks can retry safely.
+pub(super) async fn close_tracked_position(client: &AlpacaClient, pos: &PositionRecord) -> Result<(), Box<dyn std::error::Error>> {
+    for phase in close_phases(pos) {
+        let mut first_err = None;
+        for symbol in phase {
+            if let Err(e) = client.close_position_and_wait(&symbol).await {
+                // Confirm absence on the position endpoint itself: a 404 while
+                // polling an order does not prove that the position is gone.
+                match client.get_position(&symbol).await {
+                    Err(check) if check.to_string().contains("404") => {},
+                    _ => {
+                        log::error!("Failed to close leg {}: {}", symbol, e);
+                        first_err.get_or_insert(e);
+                    }
                 }
             }
         }
+        if let Some(e) = first_err {
+            log::error!("Close of {} stopped before removing hedges; remaining legs kept for retry", pos.symbol);
+            return Err(e);
+        }
     }
-    match first_err { Some(e) => Err(e), None => Ok(()) }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -209,6 +226,23 @@ mod tests {
             max_daily_drawdown_pct: 0.05, block_long_premium: true, protected_equity: Default::default(),
         };
         assert!(assert_invariants(&state).is_empty());
+    }
+
+    #[test]
+    fn close_phases_put_every_short_before_any_hedge() {
+        let mut pos = spread();
+        // Reverse leg order to prove phases don't depend on fill order.
+        pos.legs.reverse();
+        pos.legs.push(PositionLegRecord { occ_symbol: "AAPL300215C00110000".into(), qty: -2.0, entry_price: 1.5 });
+        pos.legs.push(PositionLegRecord { occ_symbol: "AAPL300215C00115000".into(), qty: 2.0, entry_price: 0.5 });
+        let phases = close_phases(&pos);
+        assert_eq!(phases.len(), 2);
+        assert!(phases[0].iter().all(|s| pos.legs.iter().any(|l| &l.occ_symbol == s && l.qty < 0.0)));
+        assert!(phases[1].iter().all(|s| pos.legs.iter().any(|l| &l.occ_symbol == s && l.qty > 0.0)));
+        assert_eq!(phases[0].len() + phases[1].len(), 4);
+
+        let single = position_from_fill(&report("filled", "sell", "2"), "AAPL", None, "now").unwrap().unwrap();
+        assert_eq!(close_phases(&single), vec![vec!["AAPL300215P00100000".to_string()]]);
     }
 
     #[tokio::test]
