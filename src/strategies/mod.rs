@@ -122,6 +122,12 @@ pub struct StrategyRegistry {
     strategies: Vec<Box<dyn TradingStrategy>>,
 }
 
+impl Default for StrategyRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StrategyRegistry {
     pub fn new() -> Self {
         Self { strategies: vec![] }

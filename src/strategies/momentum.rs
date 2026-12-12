@@ -27,6 +27,12 @@ pub struct MomentumStrategy {
     pub min_iv: f64,
 }
 
+impl Default for MomentumStrategy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MomentumStrategy {
     pub fn new() -> Self {
         Self {

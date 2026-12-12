@@ -180,7 +180,7 @@ async fn fetch_chain_from_sources(
             failures.push(format!("{host}: Yahoo API error"));
             continue;
         }
-        if value["optionChain"]["result"].as_array().map_or(true, |v| v.is_empty()) {
+        if value["optionChain"]["result"].as_array().is_none_or(|v| v.is_empty()) {
             failures.push(format!("{host}: empty or missing option chain"));
             continue;
         }

@@ -119,11 +119,11 @@ impl PositionSizer {
         match regime {
             MarketRegime::HighVol => (
                 false,
-                Some(format!("HighVol regime: vol-of-vol too high for short-premium")),
+                Some("HighVol regime: vol-of-vol too high for short-premium".to_string()),
             ),
             MarketRegime::Trending => (
                 false,
-                Some(format!("Trending regime: directional move will breach condor")),
+                Some("Trending regime: directional move will breach condor".to_string()),
             ),
             _ => (true, None),
         }

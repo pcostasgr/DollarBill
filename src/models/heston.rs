@@ -588,7 +588,7 @@ impl HestonMonteCarlo {
         let max_price = *sorted_prices.last().unwrap();
         let mean_price = sorted_prices.iter().sum::<f64>() / sorted_prices.len() as f64;
         
-        let median_price = if sorted_prices.len() % 2 == 0 {
+        let median_price = if sorted_prices.len().is_multiple_of(2) {
             (sorted_prices[sorted_prices.len() / 2 - 1] + sorted_prices[sorted_prices.len() / 2]) / 2.0
         } else {
             sorted_prices[sorted_prices.len() / 2]

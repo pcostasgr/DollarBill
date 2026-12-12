@@ -272,3 +272,8 @@ mod tests {
         );
     }
 }
+impl Default for EnsembleStrategy {
+    fn default() -> Self {
+        Self::new()
+    }
+}

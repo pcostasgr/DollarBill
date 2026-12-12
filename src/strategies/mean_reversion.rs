@@ -25,6 +25,12 @@ pub struct MeanReversionStrategy {
     pub vol_of_vol_scale: f64,
 }
 
+impl Default for MeanReversionStrategy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MeanReversionStrategy {
     pub fn new() -> Self {
         Self {

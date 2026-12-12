@@ -281,7 +281,7 @@ fn nm_polish(
         let sw    = order[n1 - 2];
         if costs[worst] - costs[best] < 1e-14 { break; }
 
-        let mut c = vec![0.0_f64; DIM];
+        let mut c = [0.0_f64; DIM];
         for &i in &order[..n1 - 1] {
             for j in 0..DIM { c[j] += simplex[i][j]; }
         }
@@ -459,7 +459,7 @@ pub fn calibrate_heston(
 
         // Selection: among feller-admissible (fr > -0.02) pick lowest MAE.
         // Accept feller-violated only if it has <50% the best MAE.
-        let dominated = if let Some(_) = &best_params {
+        let dominated = if best_params.is_some() {
             let prev_admissible = best_feller_ratio > -0.02;
             if feller_admissible && !prev_admissible {
                 mae > best_mae * 2.0

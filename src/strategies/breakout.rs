@@ -24,6 +24,12 @@ pub struct BreakoutStrategy {
     pub min_iv: f64,
 }
 
+impl Default for BreakoutStrategy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BreakoutStrategy {
     pub fn new() -> Self {
         Self {

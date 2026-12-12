@@ -58,6 +58,12 @@ pub struct PerformanceAttribution {
     initial_capital: f64,
 }
 
+impl Default for PerformanceAttribution {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PerformanceAttribution {
     pub fn new() -> Self {
         Self::with_initial_capital(100_000.0)
@@ -178,9 +184,7 @@ impl PerformanceAttribution {
 
         if std_dev > 0.0 {
             mean_return / std_dev
-        } else {
-            if mean_return > 0.0 { f64::INFINITY } else if mean_return < 0.0 { f64::NEG_INFINITY } else { 0.0 }
-        }
+        } else if mean_return > 0.0 { f64::INFINITY } else if mean_return < 0.0 { f64::NEG_INFINITY } else { 0.0 }
     }
 
     /// Calculate Sortino ratio (downside deviation only)

@@ -9,6 +9,12 @@ pub struct CashSecuredPuts {
     pub min_iv_edge: f64,
 }
 
+impl Default for CashSecuredPuts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CashSecuredPuts {
     pub fn new() -> Self {
         Self {

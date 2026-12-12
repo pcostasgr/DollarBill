@@ -40,7 +40,7 @@ impl StocksConfig {
     pub fn symbols_by_market(&self, market: &str) -> Vec<String> {
         self.stocks
             .iter()
-            .filter(|s| s.enabled && s.market.as_ref().map_or(false, |m| m == market))
+            .filter(|s| s.enabled && s.market.as_ref().is_some_and(|m| m == market))
             .map(|s| s.symbol.clone())
             .collect()
     }
@@ -61,18 +61,15 @@ pub struct VolSurfaceConfigFile {
 /// Use [`VolSurfaceConfig::integration_method()`] to convert to the
 /// engine-level [`IntegrationMethod`] enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum IntegrationMethodConfig {
     #[serde(rename = "Carr_Madan")]
+    #[default]
     CarrMadan,
     #[serde(rename = "Gauss_Laguerre")]
     GaussLaguerre,
 }
 
-impl Default for IntegrationMethodConfig {
-    fn default() -> Self {
-        IntegrationMethodConfig::CarrMadan
-    }
-}
 
 /// Analysis sub-section of the vol-surface config.
 #[derive(Debug, Clone, Serialize, Deserialize)]

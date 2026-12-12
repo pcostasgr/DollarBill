@@ -1,5 +1,12 @@
 // Library exports for dollarbill
 
+// Numeric code: pricing/backtest entry points take many scalar inputs, and
+// index loops mirror the published lattice/matrix algorithms.
+#![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
+// `x.max(lo).min(hi)` maps NaN to a bound, while `f64::clamp` would propagate
+// NaN into prices, sizes and scores. Keep the explicit form deliberately.
+#![allow(clippy::manual_clamp)]
+
 pub mod error;
 pub mod models;
 pub mod market_data;

@@ -10,6 +10,12 @@ pub struct EquityCurve {
     pub drawdown: Vec<f64>,
 }
 
+impl Default for EquityCurve {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EquityCurve {
     pub fn new() -> Self {
         Self {

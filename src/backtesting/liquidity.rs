@@ -27,8 +27,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiquidityTier {
     /// >$500 B market cap, >$2 B avg daily value.
-    /// Examples: SPY, QQQ, AAPL, MSFT, NVDA, AMZN, META, GOOGL.
-    /// Half-spread ≈ 3 bps; impact λ ≈ 0.03.
+    /// > Examples: SPY, QQQ, AAPL, MSFT, NVDA, AMZN, META, GOOGL.
+    /// > Half-spread ≈ 3 bps; impact λ ≈ 0.03.
     MegaCap,
 
     /// $50 B – $500 B market cap, $200 M – $2 B ADV.

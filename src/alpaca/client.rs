@@ -42,6 +42,9 @@ pub struct AlpacaClient {
     live: bool,
 }
 
+/// One order leg: (occ_symbol, side, position_intent).
+type LegSpec = (String, OrderSide, &'static str);
+
 impl AlpacaClient {
     /// Create a new Alpaca client for paper trading
     /// 
@@ -523,9 +526,9 @@ impl AlpacaClient {
     /// Portfolio equity/P&L history.
     ///
     /// * `period`    — lookback window: `"1D"`, `"1W"`, `"1M"`, `"3M"`, `"6M"`, `"1A"`, `"all"`.
-    ///                 Defaults to `"1M"` when `None`.
+    ///   Defaults to `"1M"` when `None`.
     /// * `timeframe` — bar size: `"1Min"`, `"5Min"`, `"15Min"`, `"1H"`, `"1D"`.
-    ///                 Defaults to `"1D"` when `None`.
+    ///   Defaults to `"1D"` when `None`.
     ///
     /// # Example
     /// ```no_run
@@ -868,7 +871,7 @@ impl AlpacaClient {
     fn signal_to_legs(
         signal: &SignalAction,
         underlying: &str,
-    ) -> Result<Vec<(String, OrderSide, &'static str)>, Box<dyn Error>> {
+    ) -> Result<Vec<LegSpec>, Box<dyn Error>> {
         match signal {
             SignalAction::BuyCall { strike, days_to_expiry, .. } => {
                 let (yy, mm, dd) = Self::expiry_from_dte(*days_to_expiry);

@@ -233,3 +233,8 @@ mod tests {
         assert!(strategy.is_ok()); // Should work with personality-based fallback
     }
 }
+impl Default for StrategyMatcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}

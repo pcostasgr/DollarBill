@@ -1,7 +1,7 @@
-/// Shared intra-day risk guards used by both the backtesting engine and the live bot.
-///
-/// Extracting them here ensures that any change to a limit automatically applies to
-/// both execution paths — preventing silent drift between backtest and live behaviour.
+//! Shared intra-day risk guards used by both the backtesting engine and the live bot.
+//!
+//! Extracting them here ensures that any change to a limit automatically applies to
+//! both execution paths — preventing silent drift between backtest and live behaviour.
 
 /// Outcome returned by every guard check.
 #[derive(Debug, Clone, PartialEq)]

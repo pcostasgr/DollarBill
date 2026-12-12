@@ -185,12 +185,10 @@ impl StockClassifier {
             }
         }
         // Low volatility (<25%)
-        else {
-            if reversion_tendency > 0.4 {
-                StockPersonality::StableAccumulator
-            } else {
-                StockPersonality::TrendFollower
-            }
+        else if reversion_tendency > 0.4 {
+            StockPersonality::StableAccumulator
+        } else {
+            StockPersonality::TrendFollower
         }
     }
 
@@ -482,5 +480,10 @@ mod tests {
         let profile = classifier.classify_stock("TSLA", 0.7, 0.4, 0.7, 0.4);
         assert_eq!(profile.personality, StockPersonality::MeanReverting);
         assert!(profile.best_strategies.contains(&"Volatility Mean Reversion".to_string()));
+    }
+}
+impl Default for StockClassifier {
+    fn default() -> Self {
+        Self::new()
     }
 }

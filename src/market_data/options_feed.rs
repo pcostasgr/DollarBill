@@ -128,7 +128,7 @@ impl LiveIvCache {
 
     pub fn can_refresh(&self, symbol: &str) -> bool {
         self.get_cached_iv(symbol).is_none() && self.retries.get(symbol)
-            .map_or(true, |r| Instant::now() >= r.next_attempt)
+            .is_none_or(|r| Instant::now() >= r.next_attempt)
     }
 
     /// Exponential retry delay: 60s, 120s, 240s, 480s, then capped at 900s.

@@ -125,7 +125,7 @@ fn render_header(f: &mut ratatui::Frame, app: &App, area: Rect) {
         Span::styled(mode_str, mode_style),
         Span::raw("   CB: "),
         Span::styled(cb_str, cb_style),
-        Span::raw(format!("   Daily Loss: ")),
+        Span::raw("   Daily Loss: "),
         Span::styled(
             format!("${:.2} / ${:.2}  ({:.0}%)", s.estimated_daily_loss, s.max_daily_loss, loss_pct),
             Style::default().fg(loss_color),

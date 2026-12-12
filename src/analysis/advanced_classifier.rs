@@ -238,7 +238,7 @@ impl AdvancedStockClassifier {
         let annualized_vol = (variance * 252.0).sqrt();
 
         // Classify regime based on volatility and trend
-        let trend_strength = self.calculate_trend_strength_simple(&recent)?;
+        let trend_strength = self.calculate_trend_strength_simple(recent)?;
         
         Ok(match (annualized_vol, trend_strength) {
             (vol, _) if vol > 0.4 => MarketRegime::HighVol,
@@ -802,7 +802,7 @@ impl AdvancedStockClassifier {
         // Use median of peer vols as the sector reference
         peer_vols.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let mid = peer_vols.len() / 2;
-        let sector_median = if peer_vols.len() % 2 == 0 {
+        let sector_median = if peer_vols.len().is_multiple_of(2) {
             (peer_vols[mid - 1] + peer_vols[mid]) / 2.0
         } else {
             peer_vols[mid]
@@ -1083,5 +1083,10 @@ impl AdvancedStockClassifier {
         let confidence = (max_entry.1 / 10.0_f64).min(1.0_f64); // Max possible score ~10
         
         (max_entry.0, confidence)
+    }
+}
+impl Default for AdvancedStockClassifier {
+    fn default() -> Self {
+        Self::new()
     }
 }

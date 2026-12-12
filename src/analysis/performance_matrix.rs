@@ -282,3 +282,8 @@ mod tests {
         assert!(recs.confidence_score > 0.5); // High confidence due to big Sharpe difference
     }
 }
+impl Default for PerformanceMatrix {
+    fn default() -> Self {
+        Self::new()
+    }
+}

@@ -123,7 +123,7 @@ fn binomial_tree(
     let r = disc;                            // alias kept for backwards-compat
 
     // Validate parameters
-    if !p.is_finite() || p < 0.0 || p > 1.0 {
+    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
         return f64::NAN; // Invalid tree parameters are not a zero option valuation.
     }
 
@@ -184,7 +184,7 @@ fn binomial_tree_european(
     let p = (fwd_factor - d) / (u - d);
     let r = disc;
 
-    if !p.is_finite() || p < 0.0 || p > 1.0 {
+    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
         return f64::NAN;
     }
 

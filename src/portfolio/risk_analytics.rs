@@ -192,7 +192,7 @@ impl RiskAnalyzer {
     /// the coherent risk measure axioms (unlike VaR, which is not sub-additive).
     fn calculate_parametric_cvar(&self, positions: &[Position], z_score: f64, tail_prob: f64) -> f64 {
         let portfolio_vol = self.portfolio_vol_from_positions(positions);
-        let frac_1_sqrt_2pi: f64 = 0.39894228040143267793994605993439;
+        let frac_1_sqrt_2pi: f64 = 0.398_942_280_401_432_7;
         let pdf_at_z = frac_1_sqrt_2pi * (-0.5 * z_score * z_score).exp();
         portfolio_vol * pdf_at_z / tail_prob
     }

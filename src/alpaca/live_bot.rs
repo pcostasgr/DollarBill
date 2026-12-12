@@ -268,7 +268,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                 let closes: Vec<f64> = history.iter().map(|d| d.close).collect();
                 let mut hvs: Vec<f64> = closes
                     .windows(22)
-                    .map(|w| compute_historical_vol(w))
+                    .map(compute_historical_vol)
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .collect();
                 if !hvs.is_empty() {
@@ -420,7 +420,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         risk_free_rate:          0.045,
         profit_target_pct:       bot_cfg.profit_target_pct,
         stop_loss_pct:           bot_cfg.stop_loss_pct,
-        max_position_days:       bot_cfg.max_position_days as i64,
+        max_position_days:       bot_cfg.max_position_days,
         itm_proximity_pct:       bot_cfg.itm_proximity_pct,
         roll_trigger_pct:        bot_cfg.roll_trigger_pct,
         block_long_premium:      true,
@@ -604,7 +604,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         {
                 // Update rolling price buffer
                 let buf = price_buf.entry(sym.clone())
-                    .or_insert_with(VecDeque::new);
+                    .or_default();
                 // Decimate to one sample per VOL_SAMPLE_SECS: raw trade ticks are dominated
                 // by bid/ask bounce, which annualizes into absurd (1000%+) volatilities.
                 let tick_time = Instant::now();
@@ -632,7 +632,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                 let samples: Vec<(f64, Instant)> = buf.iter().copied().collect();
                 let prices: Vec<f64> = samples.iter().map(|(p, _)| *p).collect();
                 let observed_sigma = compute_historical_vol_ticks(&samples);
-                let valid_sigma = observed_sigma.is_finite() && observed_sigma >= 1e-8 && observed_sigma <= MAX_PLAUSIBLE_SIGMA;
+                let valid_sigma = observed_sigma.is_finite() && (1e-8..=MAX_PLAUSIBLE_SIGMA).contains(&observed_sigma);
                 // Management must run even before the tick buffer warms up.
                 let sigma = if valid_sigma { observed_sigma } else { 0.25 };
 

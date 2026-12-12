@@ -8,6 +8,12 @@ pub struct VolMeanReversion {
     pub edge_threshold: f64,
 }
 
+impl Default for VolMeanReversion {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VolMeanReversion {
     pub fn new() -> Self {
         Self {

@@ -9,6 +9,12 @@ pub struct VolatilityArbitrageStrategy {
     pub max_dte: i32,
 }
 
+impl Default for VolatilityArbitrageStrategy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VolatilityArbitrageStrategy {
     pub fn new() -> Self {
         Self {

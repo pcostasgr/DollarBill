@@ -1063,7 +1063,7 @@ impl BacktestEngine {
         self.open_stock_position(symbol, shares_to_buy, spot, date);
         
         // Open short call position
-        self.open_spread_leg(symbol, spot, sell_strike, -(shares_to_buy as i32), OptionType::Call, call_price, date, time_to_expiry, volatility);
+        self.open_spread_leg(symbol, spot, sell_strike, -shares_to_buy, OptionType::Call, call_price, date, time_to_expiry, volatility);
     }
     
     /// Helper method to open individual spread legs
@@ -1181,7 +1181,7 @@ impl BacktestEngine {
         }
         
         let max_contracts = (max_risk_per_position / max_loss_per_contract) as usize;
-        max_contracts.max(1).min(10) // Between 1 and 10 contracts
+        max_contracts.clamp(1, 10) // Between 1 and 10 contracts
     }
     
     fn update_open_positions(&mut self, date: &str, spot: f64, hist_vols: &[f64], day_idx: usize) {
@@ -1369,7 +1369,7 @@ impl BacktestEngine {
         // Short exit (buying to cover):  pay fill price + commission
         if quantity > 0 {
             let proceeds = trade.proceeds();
-            let realized = proceeds as f64 - entry_price * entry_qty as f64 * 100.0;
+            let realized = proceeds - entry_price * entry_qty as f64 * 100.0;
             self.current_capital += proceeds;
             self.ledger.credit(proceeds, trade.commission, realized);
         } else {
@@ -1511,7 +1511,7 @@ impl BacktestEngine {
             // Fallback to simple percentage-based sizing
             let available_capital = self.current_capital * (self.config.position_size_pct / 100.0);
             let contracts = (available_capital / (option_price * 100.0)).floor() as i32;
-            contracts.max(0).min(10)  // Limit to 10 contracts max per position
+            contracts.clamp(0, 10)  // Limit to 10 contracts max per position
         }
     }
     
@@ -1582,7 +1582,7 @@ impl BacktestEngine {
         
         match (parse_date(start), parse_date(end)) {
             (Some(start_dt), Some(end_dt)) => {
-                (end_dt - start_dt).num_days().abs() as usize
+                (end_dt - start_dt).num_days().unsigned_abs() as usize
             },
             _ => 1  // Fallback
         }

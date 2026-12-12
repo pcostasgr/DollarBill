@@ -2,6 +2,10 @@
 // The binary re-compiles all modules directly (mod declarations below),
 // so many pub library items appear "unused" from main's perspective.
 #![allow(dead_code, unused_imports)]
+// Keep in sync with the lint policy in lib.rs (see the reasons there). Items
+// that are `pub` in the library are private here, so acronym names also trip.
+#![allow(clippy::too_many_arguments, clippy::needless_range_loop, clippy::manual_clamp)]
+#![allow(clippy::upper_case_acronyms, clippy::enum_variant_names)]
 
 mod models;
 mod market_data;
@@ -172,7 +176,7 @@ fn cmd_price(symbol: &str, strike: f64, dte: f64, rate: f64) {
     println!("\n{}", "=".repeat(60));
     println!("OPTION PRICING  —  {} @ ${:.2}", symbol, spot);
     println!("{}", "=".repeat(60));
-    println!("Strike:       ${:.2}  ({})", strike, format!("{:?}", moneyness));
+    println!("Strike:       ${:.2}  ({:?})", strike, moneyness);
     println!("DTE (years):   {:.4}", dte);
     println!("Rate:          {:.2}%", rate * 100.0);
     println!("Hist. Vol:     {:.2}%", sigma * 100.0);
@@ -417,7 +421,7 @@ async fn cmd_signals_live(symbol: Option<&str>) {
             Some(streaming::MarketEvent::Trade(t)) => {
                 let sym = t.symbol.clone();
                 let buf = price_buf.entry(sym.clone())
-                    .or_insert_with(std::collections::VecDeque::new);
+                    .or_default();
                 buf.push_back(t.price);
                 if buf.len() > MAX_PRICE_BUF { buf.pop_front(); }
                 if buf.len() < MIN_PRICES_FOR_HV { continue; }
