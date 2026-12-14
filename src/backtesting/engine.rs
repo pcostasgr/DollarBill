@@ -791,7 +791,7 @@ impl BacktestEngine {
 
         // Reg T margin check: do we have enough capital to hold this naked short call?
         let margin = naked_call_margin(spot, strike, greeks.price);
-        if !has_sufficient_margin(&margin, position_size as i32, self.current_capital) {
+        if !has_sufficient_margin(&margin, position_size, self.current_capital) {
             return;
         }
 
@@ -802,7 +802,7 @@ impl BacktestEngine {
             OptionType::Call,
             ExerciseStyle::European,
             strike,
-            -(position_size as i32),  // Negative for short
+            -position_size,  // Negative for short
             greeks.price,
             date.to_string(),
             spot,
@@ -811,9 +811,9 @@ impl BacktestEngine {
         position.expiry_date = Self::compute_expiry_date(date, time_to_expiry);
         
         // Effective fill price when selling (we get less than mid due to spread)
-        let effective_price = self.effective_price_ctx(greeks.price, false, volatility, position_size as i32);
-        let commission = self.calculate_commission(position_size as i32);
-        let slippage = self.config.trading_costs.one_way_slippage(greeks.price, position_size as i32, volatility);
+        let effective_price = self.effective_price_ctx(greeks.price, false, volatility, position_size);
+        let commission = self.calculate_commission(position_size);
+        let slippage = self.config.trading_costs.one_way_slippage(greeks.price, position_size, volatility);
         
         let mut trade = Trade::new(
             self.position_counter,
@@ -821,7 +821,7 @@ impl BacktestEngine {
             date.to_string(),
             symbol.to_string(),
             effective_price,
-            -(position_size as i32),  // Negative for short
+            -position_size,  // Negative for short
             spot,
             Some(greeks),
             commission,
@@ -877,7 +877,7 @@ impl BacktestEngine {
 
         // Reg T margin check: do we have enough capital to hold this naked short put?
         let margin = naked_put_margin(spot, strike, greeks.price);
-        if !has_sufficient_margin(&margin, position_size as i32, self.current_capital) {
+        if !has_sufficient_margin(&margin, position_size, self.current_capital) {
             return;
         }
 
@@ -888,7 +888,7 @@ impl BacktestEngine {
             OptionType::Put,
             ExerciseStyle::European,
             strike,
-            -(position_size as i32),  // Negative for short
+            -position_size,  // Negative for short
             greeks.price,
             date.to_string(),
             spot,
@@ -897,9 +897,9 @@ impl BacktestEngine {
         position.expiry_date = Self::compute_expiry_date(date, time_to_expiry);
         
         // Effective fill price when selling (we get less than mid due to spread)
-        let effective_price = self.effective_price_ctx(greeks.price, false, volatility, position_size as i32);
-        let commission = self.calculate_commission(position_size as i32);
-        let slippage = self.config.trading_costs.one_way_slippage(greeks.price, position_size as i32, volatility);
+        let effective_price = self.effective_price_ctx(greeks.price, false, volatility, position_size);
+        let commission = self.calculate_commission(position_size);
+        let slippage = self.config.trading_costs.one_way_slippage(greeks.price, position_size, volatility);
         
         let mut trade = Trade::new(
             self.position_counter,
@@ -907,7 +907,7 @@ impl BacktestEngine {
             date.to_string(),
             symbol.to_string(),
             effective_price,
-            -(position_size as i32),  // Negative for short
+            -position_size,  // Negative for short
             spot,
             Some(greeks),
             commission,
