@@ -243,7 +243,8 @@ pub struct BotRuntimeConfig {
     /// Seconds to block re-entry on a symbol after closing its position.
     #[serde(default = "BotRuntimeConfig::default_reentry_cooldown_secs")]
     pub reentry_cooldown_secs: u64,
-    /// Minimum seconds a position is held before non-stop-loss exits may fire.
+    /// Minimum seconds a position is held before profit-target exits may fire.
+    /// Defensive exits (stop loss, ITM proximity, expiry, concentration) are never delayed.
     /// Set to 0 to disable.
     #[serde(default)]
     pub min_hold_secs: u64,

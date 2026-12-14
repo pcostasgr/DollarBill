@@ -428,7 +428,8 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         protected_equity:        protected_equity_set.clone(),
         max_risk_per_symbol_pct: bot_cfg.max_risk_per_symbol_pct,
     };
-    // Re-entry cooldown: after closing a position, block new entries for 5 min
+    // Re-entry cooldown: after closing a position, block new entries on that
+    // symbol for `reentry_cooldown_secs` (config).
     let mut cooldown = CooldownTracker::new(bot_cfg.reentry_cooldown_secs);
     // Symbols whose close failed; don't retry until the backoff elapses.
     let mut close_backoff: HashMap<String, Instant> = HashMap::new();
@@ -675,6 +676,10 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                             .and_then(|occ| occ_parser::parse_occ(occ).map(|p| p.strike))
                             .unwrap_or(price);
                         let primary = management_action(&mgmt_actions, entries_halted, pos.legs.len() > 1);
+                        // Only discretionary profit exits wait out min_hold_secs; stop
+                        // losses, ITM/expiry, concentration and other defensive closes never do.
+                        let min_hold_deferrable = matches!(primary,
+                            Some(ManagementAction::ProfitTake { deferrable: true, .. }));
                         let (close_reason_opt, roll_info): (Option<String>, Option<(f64, u32, i32)>) =
                             match primary.as_ref() {
                                 None => (None, None),
@@ -766,7 +771,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                 let held_secs = chrono::DateTime::parse_from_rfc3339(&pos.entry_date)
                                     .map(|t| (Utc::now() - t.with_timezone(&Utc)).num_seconds())
                                     .unwrap_or(i64::MAX);
-                                if held_secs < min_hold_secs && !entries_halted && !close_reason.contains("stop loss") {
+                                if min_hold_deferrable && held_secs < min_hold_secs && !entries_halted {
                                     debug!("Deferring close of {} ({}): held {}s < min_hold {}s", sym, close_reason, held_secs, min_hold_secs);
                                     continue;
                                 }

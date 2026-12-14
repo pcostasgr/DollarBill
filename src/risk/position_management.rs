@@ -40,7 +40,10 @@ pub struct ManagedPosition {
 pub enum ManagementAction {
     Hold,
     /// Close for profit (credit target, profit target, or max days).
-    ProfitTake { symbol: String, occ: Option<String>, reason: String },
+    /// `deferrable` is true only for discretionary profit exits (credit or
+    /// profit target) that a minimum hold time may delay; expiry-driven
+    /// closes are never deferrable.
+    ProfitTake { symbol: String, occ: Option<String>, reason: String, deferrable: bool },
     /// Roll out to a new expiry.
     Roll { symbol: String, occ: Option<String>, new_dte_days: u32, roll_number: i32 },
     /// Defensive close — underlying breached strike zone or stop loss hit.
@@ -259,10 +262,15 @@ pub fn manage_open_positions(
                     | CloseReason::MaxDaysElapsed { .. }
                 );
                 if is_profit {
+                    let deferrable = matches!(
+                        reason,
+                        CloseReason::CreditTargetReached { .. } | CloseReason::ProfitTarget { .. }
+                    );
                     ManagementAction::ProfitTake {
                         symbol: pos.symbol.clone(),
                         occ:    pos.occ_symbol.clone(),
                         reason: reason_str,
+                        deferrable,
                     }
                 } else {
                     ManagementAction::DefensiveClose {
@@ -369,6 +377,18 @@ mod tests {
         // DeltaAlert will always be in the list; we want to confirm no ForceCloseLong/DefensiveClose
         assert!(!actions.iter().any(|a| matches!(a, ManagementAction::ForceCloseLong { .. })));
         assert!(!actions.iter().any(|a| matches!(a, ManagementAction::DefensiveClose { .. })));
+    }
+
+    #[test]
+    fn only_profit_target_exits_are_min_hold_deferrable() {
+        let today = chrono::Utc::now().date_naive();
+        // Deep OTM at 30 DTE: credit target reached → deferrable profit take.
+        let actions = manage_open_positions(&[short_put("AAPL", 150.0, 180.0, 3.0, 30)], &cfg(), 500_000.0, today);
+        assert!(actions.iter().any(|a| matches!(a, ManagementAction::ProfitTake { deferrable: true, .. })));
+        // Expiring today: expiry-driven close must never wait out a minimum hold.
+        let actions = manage_open_positions(&[short_put("AAPL", 150.0, 180.0, 3.0, 0)], &cfg(), 500_000.0, today);
+        assert!(actions.iter().any(|a| matches!(a, ManagementAction::ProfitTake { deferrable: false, .. })));
+        assert!(!actions.iter().any(|a| matches!(a, ManagementAction::ProfitTake { deferrable: true, .. })));
     }
 
     #[test]
