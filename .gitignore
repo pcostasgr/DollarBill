@@ -24,3 +24,11 @@ TestFiles/
 
 # VS Code workspace settings (optional: remove if you want to share)
 .vscode/
+
+# Editor swap files (vim) — may contain secrets from .env
+*.swp
+*.swo
+*~
+
+# Python virtual environment
+.venv/
