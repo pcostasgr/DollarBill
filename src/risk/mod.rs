@@ -8,5 +8,5 @@ pub use guards::{DailyRiskLimits, GuardAction, check_all, check_daily_drawdown, 
 pub use invariants::{BotState, InvariantPosition, InvariantViolation, Invariant, assert_invariants};
 pub use payoff::{IdentifiedExposure, OptionExposure, RiskClassification, classify_group, portfolio_max_loss};
 pub use position_management::{
-    ManagedPosition, ManagementAction, ManagementConfig, manage_open_positions,
+    ManagedPosition, ManagementAction, ManagementConfig, manage_open_positions, manage_structure,
 };

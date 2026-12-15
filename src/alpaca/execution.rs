@@ -95,11 +95,17 @@ pub(super) fn position_from_fill(
     }))
 }
 
-pub(super) fn managed_positions(pos: &PositionRecord, spot: f64, sigma: f64) -> Vec<ManagedPosition> {
+/// `marks` maps OCC symbol → current market price per contract-share (from the
+/// broker's positions). A leg without a mark gets `NaN`, which makes the
+/// structure-level P&L check hold instead of guessing.
+pub(super) fn managed_positions(
+    pos: &PositionRecord, spot: f64, sigma: f64, marks: &std::collections::HashMap<String, f64>,
+) -> Vec<ManagedPosition> {
     let snapshot = |occ: Option<String>, qty, premium, expires_at| ManagedPosition {
+        current_mark: occ.as_ref().and_then(|o: &String| marks.get(o)).copied().unwrap_or(f64::NAN),
         symbol: pos.symbol.clone(), occ_symbol: occ, qty, entry_premium: premium,
         expires_at, entry_date: pos.entry_date.clone(), roll_count: pos.roll_count,
-        current_mark: premium.unwrap_or(pos.entry_price), spot, sigma,
+        spot, sigma,
     };
     if pos.legs.is_empty() {
         vec![snapshot(pos.occ_symbol.clone(), pos.qty, pos.premium_collected, pos.expires_at.clone())]
@@ -110,8 +116,10 @@ pub(super) fn managed_positions(pos: &PositionRecord, spot: f64, sigma: f64) -> 
 }
 
 pub(super) fn invariant_positions(pos: &PositionRecord) -> Vec<InvariantPosition> {
-    managed_positions(pos, 0.0, 0.0).into_iter().map(|p| InvariantPosition {
-        symbol: p.symbol, occ_symbol: p.occ_symbol, qty: p.qty, current_mark: p.current_mark,
+    // Invariants keep valuing legs at entry price, as before.
+    managed_positions(pos, 0.0, 0.0, &Default::default()).into_iter().map(|p| InvariantPosition {
+        current_mark: p.entry_premium.unwrap_or(pos.entry_price),
+        symbol: p.symbol, occ_symbol: p.occ_symbol, qty: p.qty,
     }).collect()
 }
 
@@ -268,7 +276,7 @@ mod tests {
             protected_equity: Default::default(), max_risk_per_symbol_pct: 0.0,
         };
         let today = chrono::NaiveDate::from_ymd_opt(2030, 1, 2).unwrap();
-        let actions = manage_open_positions(&managed_positions(&pos, 70.0, 0.25), &config, 100_000.0, today);
+        let actions = manage_open_positions(&managed_positions(&pos, 70.0, 0.25, &Default::default()), &config, 100_000.0, today);
         assert!(matches!(management_action(&actions, true, false), Some(ManagementAction::DefensiveClose { .. })));
         let roll = ManagementAction::Roll { symbol: "AAPL".into(), occ: pos.occ_symbol,
             new_dte_days: 30, roll_number: 1 };

@@ -306,11 +306,155 @@ pub fn manage_open_positions(
     actions
 }
 
+/// Evaluate a multi-leg position (vertical, condor, butterfly) as ONE structure.
+///
+/// Per-leg checks that are still meaningful leg by leg (expiry/1-DTE, max days,
+/// concentration, unhedged-long, portfolio delta) run through
+/// [`manage_open_positions`]. The per-leg profit/stop/credit/roll checks are
+/// disabled there: they treat every leg as a standalone short option, so a long
+/// wing losing value reads as "profit" and closes the whole structure.
+///
+/// Instead the profit target, credit target and stop loss are applied to the
+/// structure's net value, built from each leg's `current_mark` (market price).
+/// If any leg has no valid mark (NaN or negative), the P&L check is skipped for
+/// this tick rather than guessed.
+///
+/// Ratios keep the single-leg meaning: for a credit structure,
+/// `ratio = cost_to_close / credit_received` (0.10 = 10% of the credit left,
+/// 2.0 = closing costs twice the credit).
+pub fn manage_structure(
+    legs: &[ManagedPosition],
+    config: &ManagementConfig,
+    equity: f64,
+    today: chrono::NaiveDate,
+) -> Vec<ManagementAction> {
+    let leg_config = ManagementConfig {
+        credit_target_pct: 0.0,
+        profit_target_pct: f64::NEG_INFINITY,
+        stop_loss_pct:     f64::INFINITY,
+        roll_before_dte:   0,
+        roll_trigger_pct:  0.0,
+        ..config.clone()
+    };
+    let mut actions = manage_open_positions(legs, &leg_config, equity, today);
+    if let Some(action) = structure_pnl_action(legs, config) {
+        actions.push(action);
+    }
+    actions
+}
+
+/// Net P&L check for a multi-leg structure; `None` = hold (or marks unknown).
+fn structure_pnl_action(legs: &[ManagedPosition], config: &ManagementConfig) -> Option<ManagementAction> {
+    let symbol = legs.first()?.symbol.clone();
+    // Signed so that a credit received / a cost to close are positive.
+    let mut entry_credit = 0.0;
+    let mut close_cost = 0.0;
+    for leg in legs {
+        let entry = leg.entry_premium?;
+        let mark = leg.current_mark;
+        if !(entry.is_finite() && entry >= 0.0 && mark.is_finite() && mark >= 0.0 && leg.qty.is_finite()) {
+            return None;
+        }
+        entry_credit += -leg.qty * entry;
+        close_cost   += -leg.qty * mark;
+    }
+    let basis = entry_credit.abs();
+    if basis < 0.01 {
+        return None;
+    }
+    let pnl = entry_credit - close_cost;            // per share; ×100 for dollars
+    let ratio = 1.0 - pnl / basis;                  // = close_cost / credit for a credit
+    let pnl_str = format!("{}${:.0}", if pnl >= 0.0 { "+" } else { "-" }, (pnl * 100.0).abs());
+
+    let profit = |reason: String| ManagementAction::ProfitTake {
+        symbol: symbol.clone(), occ: None, reason, deferrable: true,
+    };
+    if config.credit_target_pct > 0.0 && ratio <= 1.0 - config.credit_target_pct {
+        return Some(profit(format!("structure credit {:.0}% captured, P&L {}", (1.0 - ratio) * 100.0, pnl_str)));
+    }
+    if ratio <= config.profit_target_pct {
+        return Some(profit(format!("structure profit target ({:.0}% of entry remaining), P&L {}", ratio * 100.0, pnl_str)));
+    }
+    if ratio >= config.stop_loss_pct {
+        return Some(ManagementAction::DefensiveClose {
+            symbol, occ: None,
+            reason: format!("structure stop loss ({:.0}% of entry), P&L {}", ratio * 100.0, pnl_str),
+        });
+    }
+    None
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IWM iron butterfly from the 2026-12-14 paper session: short 265 C/P,
+    /// long 273C / 250P, 14 DTE, credit 6.13.
+    fn iwm_fly(marks: [f64; 4]) -> Vec<ManagedPosition> {
+        let legs = [("C00265000", -1.0, 3.57), ("C00273000", 1.0, 0.82),
+                    ("P00265000", -1.0, 4.20), ("P00250000", 1.0, 0.82)];
+        legs.iter().zip(marks).map(|((k, qty, entry), mark)| ManagedPosition {
+            symbol: "IWM".into(), occ_symbol: Some(format!("IWM261228{k}")), qty: *qty,
+            entry_premium: Some(*entry), expires_at: Some("2026-12-28".into()),
+            entry_date: "2026-12-14T15:18:42Z".into(), roll_count: 0,
+            current_mark: mark, spot: 265.0, sigma: 0.25,
+        }).collect()
+    }
+
+    fn live_like_cfg() -> ManagementConfig {
+        ManagementConfig {
+            credit_target_pct: 0.0, roll_before_dte: 0, profit_target_pct: 0.10,
+            stop_loss_pct: 5.0, max_portfolio_delta_pct: 0.0, max_risk_per_symbol_pct: 0.0,
+            roll_trigger_pct: 0.0, ..cfg()
+        }
+    }
+
+    fn day(s: &str) -> chrono::NaiveDate { chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap() }
+
+    #[test]
+    fn losing_fly_is_not_a_profit_take_even_when_a_wing_collapses() {
+        // Actual exit prices from 2026-12-14: structure cost 6.46 to close vs 6.13
+        // credit (a loss). The old per-leg check called this a profit target.
+        // The live bot reprices legs with tick-realised vol, typically far below
+        // implied; at 5% the 273C wing models at ~0 → "profit target".
+        let legs: Vec<_> = iwm_fly([3.41, 0.69, 4.51, 0.77]).into_iter()
+            .map(|l| ManagedPosition { sigma: 0.05, ..l }).collect();
+        let per_leg = manage_open_positions(&legs, &live_like_cfg(), 100_000.0, day("2026-12-14"));
+        assert!(per_leg.iter().any(|a| matches!(a, ManagementAction::ProfitTake { .. })),
+            "precondition: the old per-leg path misfires on this structure");
+        let actions = manage_structure(&legs, &live_like_cfg(), 100_000.0, day("2026-12-14"));
+        assert!(actions.iter().all(|a| matches!(a, ManagementAction::Hold)), "{actions:?}");
+    }
+
+    #[test]
+    fn structure_profit_target_uses_net_value() {
+        // Close cost 0.50 vs credit 6.13 → 8% remaining ≤ 10% target.
+        let legs = iwm_fly([0.40, 0.00, 0.10, 0.00]);
+        let actions = manage_structure(&legs, &live_like_cfg(), 100_000.0, day("2026-12-24"));
+        assert!(actions.iter().any(|a| matches!(a,
+            ManagementAction::ProfitTake { deferrable: true, reason, .. } if reason.contains("+$563"))), "{actions:?}");
+    }
+
+    #[test]
+    fn structure_stop_loss_uses_net_value() {
+        let mut c = live_like_cfg();
+        c.stop_loss_pct = 2.0;
+        // Close cost 13.0 vs credit 6.13 → 212% of entry.
+        let legs = iwm_fly([14.0, 6.0, 5.0, 0.0]);
+        let actions = manage_structure(&legs, &c, 100_000.0, day("2026-12-15"));
+        assert!(actions.iter().any(|a| matches!(a, ManagementAction::DefensiveClose { .. })), "{actions:?}");
+    }
+
+    #[test]
+    fn missing_mark_skips_pnl_but_keeps_expiry_close() {
+        let legs = iwm_fly([0.40, f64::NAN, 0.10, 0.00]);
+        let held = manage_structure(&legs, &live_like_cfg(), 100_000.0, day("2026-12-24"));
+        assert!(held.iter().all(|a| matches!(a, ManagementAction::Hold)), "{held:?}");
+        let expiring = manage_structure(&legs, &live_like_cfg(), 100_000.0, day("2026-12-27"));
+        assert!(expiring.iter().any(|a| matches!(a, ManagementAction::ProfitTake { deferrable: false, .. })), "{expiring:?}");
+    }
 
     fn short_put(symbol: &str, strike: f64, spot: f64, premium: f64, dte: i64) -> ManagedPosition {
         use chrono::Duration;

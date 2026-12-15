@@ -4,7 +4,7 @@
 use crate::alpaca::occ as occ_parser;
 use crate::risk::guards::{DailyRiskLimits, check_all as check_risk_guards};
 use crate::risk::invariants::{assert_invariants, BotState, InvariantPosition};
-use crate::risk::{ManagementAction, ManagementConfig, manage_open_positions};
+use crate::risk::{ManagementAction, ManagementConfig, manage_open_positions, manage_structure};
 use crate::alerting::Alerter;
 use crate::alpaca::AlpacaClient;
 use crate::alpaca::execution::{position_from_fill, managed_positions, invariant_positions,
@@ -238,6 +238,11 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     // Decremented after each fill; not incremented on close (conservative).
     let mut remaining_buy_pwr: f64 = buy_pwr;
     let mut risk_marks: HashMap<String, (f64, f64, Instant)> = HashMap::new();
+    // Broker marks per option leg (OCC → price), refreshed at most every
+    // LEG_MARK_REFRESH_SECS. Multi-leg exits are judged on these, not on a model.
+    const LEG_MARK_REFRESH_SECS: u64 = 30;
+    let mut leg_marks: HashMap<String, f64> = HashMap::new();
+    let mut leg_marks_at: Option<Instant> = None;
     let mut last_account_refresh = Instant::now();
 
     // ── Email alerting (P4.2) ─────────────────────────────────────────────
@@ -668,14 +673,38 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                 }
                 if open_syms.contains(&sym) {
                     if let Some(pos) = open_positions.get(&sym).cloned() {
-                        let snapshots = managed_positions(&pos, price, sigma);
-                        let mgmt_actions = manage_open_positions(&snapshots, &mgmt_config,
-                            equity - estimated_daily_loss, Utc::now().date_naive());
+                        let multi_leg = pos.legs.len() > 1;
+                        if multi_leg && leg_marks_at.is_none_or(|t| t.elapsed().as_secs() >= LEG_MARK_REFRESH_SECS) {
+                            leg_marks_at = Some(Instant::now());
+                            match client.get_positions().await {
+                                Ok(broker) => {
+                                    leg_marks = broker.iter()
+                                        .filter(|p| p.asset_class == "us_option")
+                                        .filter_map(|p| p.current_price.parse::<f64>().ok()
+                                            .filter(|m| m.is_finite() && *m >= 0.0)
+                                            .map(|m| (p.symbol.clone(), m)))
+                                        .collect();
+                                }
+                                Err(e) => {
+                                    // No marks → structure P&L exits hold; expiry exits still run.
+                                    warn!("Leg marks unavailable ({}); structure P&L exits paused", e);
+                                    leg_marks.clear();
+                                }
+                            }
+                        }
+                        let snapshots = managed_positions(&pos, price, sigma, &leg_marks);
+                        let mgmt_actions = if multi_leg {
+                            manage_structure(&snapshots, &mgmt_config,
+                                equity - estimated_daily_loss, Utc::now().date_naive())
+                        } else {
+                            manage_open_positions(&snapshots, &mgmt_config,
+                                equity - estimated_daily_loss, Utc::now().date_naive())
+                        };
                         // Derive strike for roll targeting from existing OCC; fall back to spot
                         let occ_strike = pos.occ_symbol.as_deref()
                             .and_then(|occ| occ_parser::parse_occ(occ).map(|p| p.strike))
                             .unwrap_or(price);
-                        let primary = management_action(&mgmt_actions, entries_halted, pos.legs.len() > 1);
+                        let primary = management_action(&mgmt_actions, entries_halted, multi_leg);
                         // Only discretionary profit exits wait out min_hold_secs; stop
                         // losses, ITM/expiry, concentration and other defensive closes never do.
                         let min_hold_deferrable = matches!(primary,
