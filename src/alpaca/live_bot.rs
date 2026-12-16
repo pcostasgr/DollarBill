@@ -808,7 +808,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                 if close_backoff.get(&sym).is_some_and(|t| Instant::now() < *t) {
                                     continue;
                                 }
-                                info!("Closing {} ({}): {}", sym, pos.strategy.as_deref().unwrap_or("?"), &close_reason);
+                                info!("Closing {} ({}): {}", sym, pos.strategy.as_deref().unwrap_or("?"), close_reason);
                                 println!("  🔒 Closing {} — {}", sym, close_reason);
                                 if !dry_run {
                                     match close_tracked_position(&client, &pos).await {
