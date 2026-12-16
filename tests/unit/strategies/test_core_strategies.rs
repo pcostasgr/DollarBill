@@ -136,7 +136,8 @@ fn mean_rev_low_iv_produces_no_signal() {
 // BreakoutStrategy
 // ════════════════════════════════════════════════════════════════════════════
 
-/// IV expands sharply and model confirms → iron butterfly.
+/// IV expands sharply and model confirms → long (debit) iron butterfly:
+/// the thesis is a large move, so the strategy must be long vol.
 ///
 /// expansion = 0.65/0.40 − 1 = 0.625 ≥ 0.30; model_ratio = 0.55/0.40 = 1.375 ≥ 1.10.
 #[test]
@@ -144,10 +145,10 @@ fn breakout_iv_expansion_with_confirmation_signals_iron_butterfly() {
     let s = BreakoutStrategy::new();
     let signals = s.generate_signals("TSLA", 200.0, 0.65, 0.55, 0.40);
     match first_action(signals) {
-        Some(SignalAction::IronButterfly { wing_width, .. }) => {
+        Some(SignalAction::LongIronButterfly { wing_width, .. }) => {
             assert!(wing_width > 0.0, "wing_width must be positive");
         }
-        other => panic!("Expected IronButterfly, got {:?}", other),
+        other => panic!("Expected LongIronButterfly, got {:?}", other),
     }
 }
 

@@ -538,6 +538,13 @@ impl BacktestEngine {
                                 days_to_expiry, &day.date, current_vol,
                             );
                         },
+                        SignalAction::LongIronButterfly { center_strike, wing_width, days_to_expiry } => {
+                            // Long iron butterfly: buy ATM call + put, sell OTM call + put
+                            self.open_call_position(symbol, spot, center_strike, days_to_expiry, current_vol, &day.date, ExerciseStyle::European);
+                            self.open_put_position(symbol, spot, center_strike, days_to_expiry, current_vol, &day.date, ExerciseStyle::European);
+                            self.open_short_call_position(symbol, spot, center_strike + wing_width, days_to_expiry, current_vol, &day.date);
+                            self.open_short_put_position(symbol, spot, center_strike - wing_width, days_to_expiry, current_vol, &day.date);
+                        },
                         SignalAction::CashSecuredPut { strike, days_to_expiry } => {
                             // Cash-secured put: sell put at the specified absolute strike
                             self.open_short_put_position(symbol, spot, strike, days_to_expiry, current_vol, &day.date);

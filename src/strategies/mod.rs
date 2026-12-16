@@ -45,7 +45,11 @@ pub enum SignalAction {
     // directly to Alpaca as OCC option orders without needing extra context).
     SellStraddle { strike: f64, days_to_expiry: usize },
     BuyStraddle  { strike: f64, days_to_expiry: usize },
+    /// Short iron butterfly (credit, short vol): sell the ATM straddle, buy the wings.
     IronButterfly { center_strike: f64, wing_width: f64, days_to_expiry: usize },
+    /// Long iron butterfly (debit, long vol): buy the ATM straddle, sell the wings.
+    /// Profits from a large move in either direction; max loss is the debit paid.
+    LongIronButterfly { center_strike: f64, wing_width: f64, days_to_expiry: usize },
     /// Sell an OTM put at an *absolute* strike price (not a percentage).
     CashSecuredPut { strike: f64, days_to_expiry: usize },
     

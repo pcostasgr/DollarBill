@@ -682,6 +682,17 @@ impl AlpacaClient {
     /// actually-listed contract (by expiry closeness then strike distance).
     /// Returns the original symbol unchanged if parsing fails or the API is unavailable.
     pub async fn resolve_single_leg_occ(&self, occ: &str) -> String {
+        self.resolve_single_leg_occ_with(occ, &ContractSearchConfig::default()).await
+    }
+
+    /// Resolve `occ` to the nearest listed contract, searching with `cfg`.
+    ///
+    /// Follows `next_page_token` until the strike/expiry window is exhausted
+    /// (or `cfg.max_pages` is hit). The previous version read only the first
+    /// 20 results, which Alpaca returns in ascending strike order, so any
+    /// target above the 20th listed strike was silently snapped down
+    /// (SPY 2026-12-15: target ~690, sold 672).
+    pub async fn resolve_single_leg_occ_with(&self, occ: &str, cfg: &ContractSearchConfig) -> String {
         let parts = match crate::alpaca::occ::parse_occ(occ) {
             Some(p) => p,
             None => return occ.to_string(),
@@ -691,53 +702,55 @@ impl AlpacaClient {
         let opt_type      = if parts.is_call { "call" } else { "put" };
         let expiry        = parts.expiry;
 
-        use chrono::{Duration, NaiveDate};
+        use chrono::Duration;
         #[derive(Deserialize)]
-        struct Contract { symbol: String, strike_price: String, expiration_date: String }
-        #[derive(Deserialize)]
-        struct ContractsResponse { option_contracts: Vec<Contract> }
-        let from = expiry - Duration::days(7);
-        let to   = expiry + Duration::days(7);
-        let strike_lo = (target_strike * 0.9).max(0.5);
-        let strike_hi = target_strike * 1.1 + 5.0;
-
-        let endpoint = format!(
-            "/v2/options/contracts?underlying_symbols={}&type={}&expiration_date_gte={}&expiration_date_lte={}&strike_price_gte={:.2}&strike_price_lte={:.2}&limit=20&status=active",
-            underlying, opt_type, from, to, strike_lo, strike_hi
+        struct ContractsResponse {
+            option_contracts: Vec<ListedContract>,
+            #[serde(default)]
+            next_page_token: Option<String>,
+        }
+        let from = expiry - Duration::days(cfg.expiry_window_days);
+        let to   = expiry + Duration::days(cfg.expiry_window_days);
+        let strike_lo = (target_strike * (1.0 - cfg.strike_window_pct)).max(0.5);
+        let strike_hi = target_strike * (1.0 + cfg.strike_window_pct) + 5.0;
+        let base = format!(
+            "/v2/options/contracts?underlying_symbols={}&type={}&expiration_date_gte={}&expiration_date_lte={}&strike_price_gte={:.2}&strike_price_lte={:.2}&limit={}&status=active",
+            underlying, opt_type, from, to, strike_lo, strike_hi, cfg.page_size
         );
 
-        match self.get::<ContractsResponse>(&endpoint).await {
-            Ok(resp) if !resp.option_contracts.is_empty() => {
-                let best = resp.option_contracts
-                    .into_iter()
-                    .min_by(|a, b| {
-                        let sa: f64 = a.strike_price.parse().unwrap_or(f64::MAX);
-                        let sb: f64 = b.strike_price.parse().unwrap_or(f64::MAX);
-                        let da_exp = NaiveDate::parse_from_str(&a.expiration_date, "%Y-%m-%d")
-                            .map(|d| (d - expiry).num_days().unsigned_abs())
-                            .unwrap_or(999);
-                        let db_exp = NaiveDate::parse_from_str(&b.expiration_date, "%Y-%m-%d")
-                            .map(|d| (d - expiry).num_days().unsigned_abs())
-                            .unwrap_or(999);
-                        // Primary: closest expiry; secondary: closest strike
-                        let score_a = da_exp * 1000 + ((sa - target_strike).abs() * 10.0) as u64;
-                        let score_b = db_exp * 1000 + ((sb - target_strike).abs() * 10.0) as u64;
-                        score_a.cmp(&score_b)
-                    })
-                    .map(|c| c.symbol)
-                    .unwrap_or_else(|| occ.to_string());
+        let mut contracts: Vec<ListedContract> = Vec::new();
+        let mut page_token: Option<String> = None;
+        for page in 0..cfg.max_pages.max(1) {
+            let endpoint = match &page_token {
+                Some(t) => format!("{base}&page_token={t}"),
+                None => base.clone(),
+            };
+            match self.get::<ContractsResponse>(&endpoint).await {
+                Ok(resp) => {
+                    contracts.extend(resp.option_contracts);
+                    page_token = resp.next_page_token.filter(|t| !t.is_empty());
+                    if page_token.is_none() { break; }
+                    if page + 1 == cfg.max_pages.max(1) {
+                        warn!("resolve_occ: {} still has more pages after {} — search may be incomplete", occ, cfg.max_pages);
+                    }
+                }
+                Err(e) => {
+                    error!("resolve_occ: API call failed for {} ({}): {} — using generated symbol {}", underlying, endpoint, e, occ);
+                    return occ.to_string();
+                }
+            }
+        }
+
+        match pick_nearest_contract(&contracts, target_strike, expiry) {
+            Some(best) => {
                 if best != occ {
                     debug!("Resolved OCC {} → {} (nearest listed contract)", occ, best);
                 }
                 best
             }
-            Ok(_) => {
+            None => {
                 error!("resolve_occ: no contracts returned for {} {} {} strike={} — using generated symbol {}",
                     underlying, expiry, opt_type, target_strike, occ);
-                occ.to_string()
-            }
-            Err(e) => {
-                error!("resolve_occ: API call failed for {} ({}): {} — using generated symbol {}", underlying, endpoint, e, occ);
                 occ.to_string()
             }
         }
@@ -955,20 +968,24 @@ impl AlpacaClient {
                      OrderSide::Buy, "buy_to_open"),
                 ])
             }
-            SignalAction::IronButterfly { center_strike, wing_width, days_to_expiry } => {
+            SignalAction::IronButterfly { center_strike, wing_width, days_to_expiry }
+            | SignalAction::LongIronButterfly { center_strike, wing_width, days_to_expiry } => {
+                // Short fly sells the body and buys the wings; long fly is the mirror.
+                let long = matches!(signal, SignalAction::LongIronButterfly { .. });
+                let (body, wing) = if long {
+                    ((OrderSide::Buy, "buy_to_open"), (OrderSide::Sell, "sell_to_open"))
+                } else {
+                    ((OrderSide::Sell, "sell_to_open"), (OrderSide::Buy, "buy_to_open"))
+                };
                 let (yy, mm, dd) = Self::expiry_from_dte(*days_to_expiry);
                 let c = Self::round_to_standard_strike(*center_strike);
                 let upper = Self::round_to_standard_strike(*center_strike + *wing_width);
                 let lower = Self::round_to_standard_strike((*center_strike - *wing_width).max(0.01));
                 Ok(vec![
-                    (Self::occ_symbol(underlying, yy, mm, dd, true,  c),
-                     OrderSide::Sell, "sell_to_open"),
-                    (Self::occ_symbol(underlying, yy, mm, dd, true,  upper),
-                     OrderSide::Buy,  "buy_to_open"),
-                    (Self::occ_symbol(underlying, yy, mm, dd, false, c),
-                     OrderSide::Sell, "sell_to_open"),
-                    (Self::occ_symbol(underlying, yy, mm, dd, false, lower),
-                     OrderSide::Buy,  "buy_to_open"),
+                    (Self::occ_symbol(underlying, yy, mm, dd, true,  c),     body.0.clone(), body.1),
+                    (Self::occ_symbol(underlying, yy, mm, dd, true,  upper), wing.0.clone(), wing.1),
+                    (Self::occ_symbol(underlying, yy, mm, dd, false, c),     body.0, body.1),
+                    (Self::occ_symbol(underlying, yy, mm, dd, false, lower), wing.0, wing.1),
                 ])
             }
             SignalAction::CashSecuredPut { strike, days_to_expiry } => {
@@ -984,6 +1001,91 @@ impl AlpacaClient {
             }
         }
     }
+}
+
+
+/// Contract-lookup settings (`config/trading_bot_config.json` →
+/// `bot_runtime.contract_resolution`).
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContractSearchConfig {
+    /// Strike search window around the target, as a fraction of the target strike.
+    pub strike_window_pct: f64,
+    /// Expiry search window around the target date, in calendar days (±).
+    pub expiry_window_days: i64,
+    /// Contracts per API page (Alpaca allows up to 10000).
+    pub page_size: u32,
+    /// Maximum pages to follow per lookup.
+    pub max_pages: u32,
+    /// Reject an entry if any leg's listed strike is further than this fraction
+    /// from the strike the strategy asked for (0 disables the check).
+    pub max_strike_drift_pct: f64,
+    /// Reject an entry if any leg's listed expiry is further than this many
+    /// days from the requested expiry (negative disables the check).
+    pub max_expiry_drift_days: i64,
+}
+
+impl Default for ContractSearchConfig {
+    fn default() -> Self {
+        Self {
+            strike_window_pct: 0.10,
+            expiry_window_days: 7,
+            page_size: 1000,
+            max_pages: 10,
+            max_strike_drift_pct: 0.02,
+            max_expiry_drift_days: 4,
+        }
+    }
+}
+
+/// A listed contract as returned by `/v2/options/contracts`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListedContract {
+    pub symbol: String,
+    pub strike_price: String,
+    pub expiration_date: String,
+}
+
+/// Pick the listed contract closest to the target: nearest expiry first,
+/// then nearest strike. Pure, so it can be tested without the network.
+pub fn pick_nearest_contract(
+    contracts: &[ListedContract], target_strike: f64, expiry: chrono::NaiveDate,
+) -> Option<String> {
+    contracts.iter()
+        .filter_map(|c| {
+            let strike: f64 = c.strike_price.parse().ok()?;
+            let exp = chrono::NaiveDate::parse_from_str(&c.expiration_date, "%Y-%m-%d").ok()?;
+            Some((c, (exp - expiry).num_days().unsigned_abs(), (strike - target_strike).abs()))
+        })
+        .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
+        .map(|(c, _, _)| c.symbol.clone())
+}
+
+/// Check that a resolved leg is still the contract the strategy asked for.
+/// Returns a human-readable reason when the listed contract drifted too far.
+pub fn check_resolution_drift(requested: &str, resolved: &str, cfg: &ContractSearchConfig) -> Result<(), String> {
+    use crate::alpaca::occ::parse_occ;
+    let (Some(want), Some(got)) = (parse_occ(requested), parse_occ(resolved)) else {
+        return Err(format!("cannot parse {requested} / {resolved}"));
+    };
+    if want.is_call != got.is_call || want.root != got.root {
+        return Err(format!("{requested} resolved to a different contract type {resolved}"));
+    }
+    if cfg.max_strike_drift_pct > 0.0 && want.strike > 0.0 {
+        let drift = (got.strike - want.strike).abs() / want.strike;
+        if drift > cfg.max_strike_drift_pct {
+            return Err(format!("{requested} → {resolved}: strike {} is {:.1}% from requested {} (max {:.1}%)",
+                got.strike, drift * 100.0, want.strike, cfg.max_strike_drift_pct * 100.0));
+        }
+    }
+    if cfg.max_expiry_drift_days >= 0 {
+        let days = (got.expiry - want.expiry).num_days().abs();
+        if days > cfg.max_expiry_drift_days {
+            return Err(format!("{requested} → {resolved}: expiry {} is {} days from requested {} (max {})",
+                got.expiry_str, days, want.expiry_str, cfg.max_expiry_drift_days));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1243,6 +1345,68 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod resolution_tests {
+    use super::*;
+
+    fn contract(sym: &str, strike: &str, exp: &str) -> ListedContract {
+        ListedContract { symbol: sym.into(), strike_price: strike.into(), expiration_date: exp.into() }
+    }
+
+    #[test]
+    fn long_iron_butterfly_buys_body_and_sells_wings() {
+        let sig = SignalAction::LongIronButterfly { center_strike: 260.0, wing_width: 13.0, days_to_expiry: 14 };
+        let req = AlpacaClient::signal_to_options_order(&sig, "IWM", 1, None).unwrap();
+        let legs = req.legs.unwrap();
+        assert_eq!(legs.len(), 4);
+        // Body (centre call + put) bought, wings sold.
+        assert_eq!((legs[0].side.clone(), legs[0].position_intent.as_str()), (OrderSide::Buy, "buy_to_open"));
+        assert_eq!((legs[1].side.clone(), legs[1].position_intent.as_str()), (OrderSide::Sell, "sell_to_open"));
+        assert_eq!((legs[2].side.clone(), legs[2].position_intent.as_str()), (OrderSide::Buy, "buy_to_open"));
+        assert_eq!((legs[3].side.clone(), legs[3].position_intent.as_str()), (OrderSide::Sell, "sell_to_open"));
+        assert!(legs[0].symbol.ends_with("C00260000") && legs[1].symbol.ends_with("C00275000"));
+        assert!(legs[2].symbol.ends_with("P00260000") && legs[3].symbol.ends_with("P00245000"));
+    }
+
+    #[test]
+    fn short_iron_butterfly_is_unchanged() {
+        let sig = SignalAction::IronButterfly { center_strike: 260.0, wing_width: 13.0, days_to_expiry: 14 };
+        let legs = AlpacaClient::signal_to_options_order(&sig, "IWM", 1, None).unwrap().legs.unwrap();
+        let sides: Vec<_> = legs.iter().map(|l| l.side.clone()).collect();
+        assert_eq!(sides, vec![OrderSide::Sell, OrderSide::Buy, OrderSide::Sell, OrderSide::Buy]);
+    }
+
+    #[test]
+    fn picks_nearest_expiry_then_nearest_strike() {
+        let exp = chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let cs = vec![
+            contract("SPY261228C00690000", "690", "2026-12-28"),
+            contract("SPY261231C00689000", "689", "2026-12-31"),
+            contract("SPY261231C00690000", "690", "2026-12-31"),
+            contract("SPY261231C00691000", "691", "2026-12-31"),
+        ];
+        assert_eq!(pick_nearest_contract(&cs, 690.0, exp).as_deref(), Some("SPY261231C00690000"));
+        assert_eq!(pick_nearest_contract(&[], 690.0, exp), None);
+    }
+
+    #[test]
+    fn drift_guard_rejects_the_2026_12_15_spy_snap() {
+        let cfg = ContractSearchConfig::default();
+        // Requested 690 call, got the 672 call (truncated search): 2.6% off → reject.
+        let err = check_resolution_drift("SPY270101C00690000", "SPY261228C00672000", &cfg).unwrap_err();
+        assert!(err.contains("strike"), "{err}");
+        // Same strike, holiday Friday → Thursday expiry: accepted.
+        assert!(check_resolution_drift("SPY270101C00690000", "SPY261231C00690000", &cfg).is_ok());
+        // Expiry 10 days away: rejected.
+        assert!(check_resolution_drift("SPY270101C00690000", "SPY270111C00690000", &cfg).is_err());
+        // Call resolved to a put: rejected.
+        assert!(check_resolution_drift("SPY270101C00690000", "SPY270101P00690000", &cfg).is_err());
+        // Zero / negative thresholds disable the checks.
+        let off = ContractSearchConfig { max_strike_drift_pct: 0.0, max_expiry_drift_days: -1, ..cfg };
+        assert!(check_resolution_drift("SPY270101C00690000", "SPY270111C00672000", &off).is_ok());
+    }
+}
+
 /// Mock-HTTP tests for the order-submission path (Adversarial Hardening Plan
 /// §3.3 checklist items 1 and 3). Uses a minimal hand-rolled HTTP/1.1 server
 /// over a local TCP socket — no real Alpaca API calls, no external mocking
@@ -1479,5 +1643,22 @@ mod mock_http_tests {
             "connect/timeout errors must be reported as ambiguous, not retried: {err}"
         );
     }
-}
 
+    #[tokio::test]
+    async fn resolver_follows_pages_instead_of_snapping_down() {
+        // Page 1 mirrors the real 2026-12-15 SPY response: strikes stop at 672
+        // and a next_page_token says more exist. The 690 strike is on page 2.
+        let page1 = format!(r#"{{"option_contracts":[{}],"next_page_token":"p2"}}"#,
+            (653..=672).map(|k| format!(
+                r#"{{"symbol":"SPY261231C00{k}000","strike_price":"{k}","expiration_date":"2026-12-31"}}"#))
+                .collect::<Vec<_>>().join(","));
+        let page2 = format!(r#"{{"option_contracts":[{}],"next_page_token":null}}"#,
+            (673..=700).map(|k| format!(
+                r#"{{"symbol":"SPY261231C00{k}000","strike_price":"{k}","expiration_date":"2026-12-31"}}"#))
+                .collect::<Vec<_>>().join(","));
+        let base = spawn_mock_server(vec![(200, "OK", page1), (200, "OK", page2)]).await;
+        let client = AlpacaClient::with_base_url("k".into(), "s".into(), base);
+        let resolved = client.resolve_single_leg_occ_with("SPY270101C00690000", &ContractSearchConfig::default()).await;
+        assert_eq!(resolved, "SPY261231C00690000");
+    }
+}

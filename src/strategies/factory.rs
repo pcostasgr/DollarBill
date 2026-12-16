@@ -42,7 +42,25 @@ impl StrategyFactory {
                 let threshold = config["breakout_threshold"].as_f64().unwrap_or(0.30);
                 let confirmation = config["confirmation_threshold"].as_f64().unwrap_or(1.10);
                 let min_iv = config["min_iv"].as_f64().unwrap_or(0.12);
-                Ok(Box::new(BreakoutStrategy::with_config(period, threshold, confirmation, min_iv)))
+                let d = super::breakout::BreakoutConfig::default();
+                let structure = match config.get("breakout_structure") {
+                    Some(v) => serde_json::from_value(v.clone())
+                        .map_err(|e| format!("Invalid breakout_structure: {e}"))?,
+                    None => d.breakout_structure,
+                };
+                Ok(Box::new(BreakoutStrategy::from_config(&super::breakout::BreakoutConfig {
+                    consolidation_period: period,
+                    breakout_threshold: threshold,
+                    confirmation_threshold: confirmation,
+                    min_iv,
+                    breakout_structure: structure,
+                    breakout_wing_pct: config["breakout_wing_pct"].as_f64().unwrap_or(d.breakout_wing_pct),
+                    breakout_dte: config["breakout_dte"].as_u64().map(|v| v as usize).unwrap_or(d.breakout_dte),
+                    consolidation_max_expansion: config["consolidation_max_expansion"].as_f64()
+                        .unwrap_or(d.consolidation_max_expansion),
+                    consolidation_dte: config["consolidation_dte"].as_u64().map(|v| v as usize)
+                        .unwrap_or(d.consolidation_dte),
+                })))
             },
             "vol_arbitrage" => {
                 let iv_thresh = config["iv_threshold"].as_f64().unwrap_or(0.02);

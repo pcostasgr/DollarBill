@@ -261,6 +261,13 @@ pub struct BotRuntimeConfig {
     /// Default: empty — every plain-equity position is treated as an accident.
     #[serde(default)]
     pub protected_equity: Vec<String>,
+    /// How generated OCC symbols are matched to listed contracts, and how far
+    /// a listed contract may drift from the request before the entry is refused.
+    #[serde(default)]
+    pub contract_resolution: crate::alpaca::client::ContractSearchConfig,
+    /// Breakout strategy parameters (structure, wings, DTE, thresholds).
+    #[serde(default)]
+    pub breakout: crate::strategies::breakout::BreakoutConfig,
 }
 
 impl BotRuntimeConfig {
@@ -309,6 +316,8 @@ impl Default for BotRuntimeConfig {
             max_collateral_pct_per_position: Self::default_max_collateral_pct_per_position(),
             spot_price_source:    SpotPriceSource::default(),
             protected_equity:     Vec::new(),
+            contract_resolution:  Default::default(),
+            breakout:             Default::default(),
         }
     }
 }
@@ -438,5 +447,23 @@ impl Default for AlertConfig {
             on_disconnect:          true,
             daily_loss_alert_pct:   0.80,
         }
+    }
+}
+#[cfg(test)]
+mod shipped_bot_config_tests {
+    use super::*;
+
+    /// The shipped config must parse, and its new sections must be read
+    /// (not silently replaced by defaults on a parse error).
+    #[test]
+    fn shipped_trading_bot_config_parses_new_sections() {
+        let text = include_str!("../config/trading_bot_config.json");
+        let file: TradingBotConfigFile = serde_json::from_str(text).expect("config must parse");
+        let rt = file.bot_runtime;
+        assert_eq!(rt.breakout.breakout_structure,
+            crate::strategies::breakout::BreakoutStructure::LongIronButterfly);
+        assert_eq!(rt.breakout.breakout_dte, 14);
+        assert_eq!(rt.contract_resolution.page_size, 1000);
+        assert!(rt.contract_resolution.max_strike_drift_pct > 0.0);
     }
 }

@@ -173,7 +173,8 @@ mod tests {
             assert!(!signals.is_empty(), "{} should produce a signal", scenario);
             
             for signal in &signals {
-                assert!(matches!(signal.action, SignalAction::IronButterfly { .. }));
+                // Breakout is a long-vol thesis → long (debit) iron butterfly by default.
+                assert!(matches!(signal.action, SignalAction::LongIronButterfly { .. }));
                 assert!(signal.expiry_days <= 30);
                 println!("  Breakout signal: {:?} | Days: {} | Conf: {:.1}%", 
                     signal.action, signal.expiry_days, signal.confidence * 100.0);

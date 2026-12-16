@@ -24,7 +24,26 @@
     "roll_dte_days":        21,
     "max_rolls":            4,
     "spot_price_source":    "alpaca",
-    "protected_equity":     []
+    "protected_equity":     [],
+    "contract_resolution": {
+      "strike_window_pct":     0.10,
+      "expiry_window_days":    7,
+      "page_size":             1000,
+      "max_pages":             10,
+      "max_strike_drift_pct":  0.02,
+      "max_expiry_drift_days": 4
+    },
+    "breakout": {
+      "consolidation_period":        15,
+      "breakout_threshold":          0.20,
+      "confirmation_threshold":      1.05,
+      "min_iv":                      0.12,
+      "breakout_structure":          "long_iron_butterfly",
+      "breakout_wing_pct":           0.05,
+      "breakout_dte":                14,
+      "consolidation_max_expansion": 0.05,
+      "consolidation_dte":           30
+    }
   },
   "alerts": {
     "enabled":               false,

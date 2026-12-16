@@ -128,9 +128,10 @@ pub fn signal_intent(signal: &TradeSignal, client_order_id: String, quantity: Qu
         CreditPutSpread { sell_strike, buy_strike, days_to_expiry } => {
             add(OptionKind::Put, Side::Sell, sell_strike, days_to_expiry)?; add(OptionKind::Put, Side::Buy, buy_strike, days_to_expiry)?;
         }
-        IronButterfly { center_strike, wing_width, days_to_expiry } => {
-            add(OptionKind::Call, Side::Sell, center_strike, days_to_expiry)?; add(OptionKind::Put, Side::Sell, center_strike, days_to_expiry)?;
-            add(OptionKind::Call, Side::Buy, center_strike + wing_width, days_to_expiry)?; add(OptionKind::Put, Side::Buy, center_strike - wing_width, days_to_expiry)?;
+        IronButterfly { center_strike, wing_width, days_to_expiry } | LongIronButterfly { center_strike, wing_width, days_to_expiry } => {
+            let (body, wing) = if matches!(signal.action, LongIronButterfly { .. }) { (Side::Buy, Side::Sell) } else { (Side::Sell, Side::Buy) };
+            add(OptionKind::Call, body, center_strike, days_to_expiry)?; add(OptionKind::Put, body, center_strike, days_to_expiry)?;
+            add(OptionKind::Call, wing, center_strike + wing_width, days_to_expiry)?; add(OptionKind::Put, wing, center_strike - wing_width, days_to_expiry)?;
         }
         ClosePosition { .. } | NoAction => return Err(DomainError("close/no-action requires explicit position intent or no submission".into())),
     }

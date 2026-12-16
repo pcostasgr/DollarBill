@@ -224,6 +224,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     let max_rolls             = bot_cfg.max_rolls;   // still used in log messages
     let min_vol_percentile    = bot_cfg.min_vol_percentile;
     let spot_price_source     = bot_cfg.spot_price_source.clone();
+    let contract_search       = bot_cfg.contract_resolution.clone();
     let max_daily_loss        = equity * bot_cfg.max_daily_loss_pct;
     let mut estimated_daily_loss = 0.0_f64;
     let mut circuit_broken       = false;
@@ -294,7 +295,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     let mut registry = StrategyRegistry::new();
     registry.register(Box::new(MomentumStrategy::new()));
     registry.register(Box::new(MeanReversionStrategy::new()));
-    registry.register(Box::new(BreakoutStrategy::new()));
+    registry.register(Box::new(BreakoutStrategy::from_config(&bot_cfg.breakout)));
     registry.register(Box::new(VolatilityArbitrageStrategy::new()));
     registry.register(Box::new(CashSecuredPuts::new()));
 
@@ -738,7 +739,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                             let (yy, mm, dd) = AlpacaClient::expiry_from_dte(new_dte_days as usize);
                                             let is_call = occ_parser::parse_occ(occ).map(|p| p.is_call).unwrap_or(false);
                                             let new_occ = AlpacaClient::occ_symbol(&sym, yy, mm, dd, is_call, new_strike);
-                                            let resolved = client.resolve_single_leg_occ(&new_occ).await;
+                                            let resolved = client.resolve_single_leg_occ_with(&new_occ, &contract_search).await;
                                             let new_order = OptionsOrderRequest {
                                                 r#type: OrderType::Market,
                                                 time_in_force: TimeInForce::Day,
@@ -919,11 +920,16 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                             // or above the current spot price, the contract is ATM/ITM — skip it to
                             // avoid entering positions with immediate assignment risk.
                             if let Some(ref raw_sym) = order.symbol.clone() {
-                                let resolved = client.resolve_single_leg_occ(raw_sym).await;
+                                let resolved = client.resolve_single_leg_occ_with(raw_sym, &contract_search).await;
                                 // ── Order-path §5: reject any symbol Alpaca would 422 on ──
                                 if let Err(e) = crate::order_path::validate_occ_symbol(&resolved) {
                                     warn!("Order path validation rejected {} — skipping: {}", resolved, e);
                                     println!("    ⚠️  Rejected {} ({})", resolved, e);
+                                    continue;
+                                }
+                                if let Err(e) = crate::alpaca::client::check_resolution_drift(raw_sym, &resolved, &contract_search) {
+                                    warn!("Contract drift rejected {} — skipping: {}", sym, e);
+                                    println!("    ⚠️  Rejected {} ({})", sym, e);
                                     continue;
                                 }
                                 let resolved_parts = occ_parser::parse_occ(&resolved);
@@ -955,9 +961,13 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                 let mut reject_reason: Option<String> = None;
                                 for leg in legs.iter_mut() {
                                     let raw = leg.symbol.clone();
-                                    let resolved = client.resolve_single_leg_occ(&raw).await;
+                                    let resolved = client.resolve_single_leg_occ_with(&raw, &contract_search).await;
                                     if let Err(e) = crate::order_path::validate_occ_symbol(&resolved) {
                                         reject_reason = Some(format!("{resolved}: {e}"));
+                                        break;
+                                    }
+                                    if let Err(e) = crate::alpaca::client::check_resolution_drift(&raw, &resolved, &contract_search) {
+                                        reject_reason = Some(e);
                                         break;
                                     }
                                     leg.symbol = resolved;
