@@ -381,6 +381,17 @@ impl AlpacaClient {
         self.get("/v2/clock").await
     }
 
+    /// Exchange trading days from `start` to `end` inclusive, holidays excluded.
+    pub async fn get_trading_calendar(&self, start: chrono::NaiveDate, end: chrono::NaiveDate)
+        -> Result<crate::market_data::trading_calendar::TradingCalendar, Box<dyn Error>> {
+        let days: Vec<CalendarDay> = self.get(&format!("/v2/calendar?start={start}&end={end}")).await?;
+        let dates = days.iter()
+            .map(|d| chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d"))
+            .collect::<Result<Vec<_>, _>>()?;
+        if dates.is_empty() { return Err("empty trading calendar".into()); }
+        Ok(crate::market_data::trading_calendar::TradingCalendar::from_days(dates, start, end))
+    }
+
     /// Poll an order until it is filled, failed, or canceled, then return it.
     ///
     /// Polls every `FILL_POLL_INTERVAL_SECS` seconds up to `FILL_POLL_MAX_ATTEMPTS`

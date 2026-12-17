@@ -92,8 +92,18 @@ fn candidate_record(order: &crate::alpaca::types::OptionsOrderRequest, root: &st
         premium_collected: None, occ_symbol: None, roll_count: 0, legs })
 }
 
-/// Log where a position's P&L exits sit; warn loudly when only expiry can close it.
+/// Log where a position's P&L exits sit and the session it closes on before
+/// expiry; warn loudly when only expiry can close it.
 fn report_exit_plan(pos: &persistence::PositionRecord, config: &ManagementConfig) {
+    let expiry = pos.legs.iter().filter_map(|l| occ_parser::parse_occ(&l.occ_symbol))
+        .map(|p| p.expiry_str).min()
+        .or_else(|| pos.expires_at.clone())
+        .and_then(|e| chrono::NaiveDate::parse_from_str(&e, "%Y-%m-%d").ok());
+    if let Some(expiry) = expiry {
+        let last = config.calendar.previous_trading_day(expiry);
+        info!("Expiry close [{}]: expires {}, closes on {}", pos.symbol, expiry, last);
+        println!("  📅 {} expires {}, closes on {}", pos.symbol, expiry, last);
+    }
     let plan = crate::risk::exit_plan(&managed_positions(pos, 0.0, 0.0, &HashMap::new()), config);
     if plan.has_pnl_exit() {
         info!("Exit plan [{}]: {}", pos.symbol, plan);
@@ -429,6 +439,23 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     // Equity tickers the bot intentionally holds long — never auto-sell or flag.
     let protected_equity_set: HashSet<String> =
         bot_cfg.protected_equity.iter().cloned().collect();
+    // ── Trading calendar: expiry exits count sessions, holidays included ──
+    // Required: without holidays a Monday expiry after a Friday holiday (e.g.
+    // 2026-12-28 after Christmas) would be held into expiry morning.
+    let calendar = {
+        let today = Utc::now().date_naive();
+        match client.get_trading_calendar(today - chrono::Duration::days(7), today + chrono::Duration::days(365)).await {
+            Ok(cal) => {
+                info!("Trading calendar loaded through {:?}", cal.known_through());
+                std::sync::Arc::new(cal)
+            }
+            Err(e) => {
+                error!("Trading calendar unavailable: {}", e);
+                eprintln!("🚫 Trading calendar unavailable ({e}); refusing to start");
+                return;
+            }
+        }
+    };
     // ── Shared position management config (mirrors entry-guard thresholds) ─
     let mgmt_config = ManagementConfig {
         credit_target_pct:       bot_cfg.credit_target_pct,
@@ -447,6 +474,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         max_risk_per_symbol_pct: bot_cfg.max_risk_per_symbol_pct,
         structure_profit_pct:    bot_cfg.structure_profit_pct,
         structure_stop_pct:      bot_cfg.structure_stop_pct,
+        calendar:                calendar.clone(),
     };
     // Refuse to run with exits that could never fire.
     if let Err(e) = mgmt_config.validate().and_then(|_| bot_cfg.entry_checks.validate()) {

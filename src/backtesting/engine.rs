@@ -1668,6 +1668,8 @@ impl BacktestEngine {
             // The backtester manages single short legs only; structure rules don't apply.
             structure_profit_pct: 0.5,
             structure_stop_pct: 0.5,
+            // Weekdays only: backtests have no holiday data.
+            calendar: Default::default(),
         };
 
         let managed: Vec<ManagedPosition> = snapshots.iter().map(|(_, m)| m.clone()).collect();

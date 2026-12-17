@@ -101,6 +101,8 @@ pub struct ManagementConfig {
     /// Multi-leg structures with capped risk: stop once the loss reaches this
     /// fraction of the structure's max loss. Must be in (0, 1); 0.0 disables.
     pub structure_stop_pct: f64,
+    /// Trading days, for closing on the last session before expiry.
+    pub calendar: std::sync::Arc<crate::market_data::trading_calendar::TradingCalendar>,
 }
 
 impl ManagementConfig {
@@ -141,6 +143,7 @@ impl Default for ManagementConfig {
             max_risk_per_symbol_pct:  0.06,
             structure_profit_pct:     0.50,
             structure_stop_pct:       0.50,
+            calendar:                 Default::default(),
         }
     }
 }
@@ -178,6 +181,7 @@ pub fn manage_open_positions(
         credit_target_pct:     config.credit_target_pct,
         roll_before_dte:       config.roll_before_dte as i64,
         risk_free_rate:        config.risk_free_rate,
+        calendar:              config.calendar.clone(),
     });
 
     let mut actions: Vec<ManagementAction> = Vec::new();
@@ -272,7 +276,7 @@ pub fn manage_open_positions(
                     CloseReason::ItmProximity { spot, strike } =>
                         format!("ITM proximity spot={:.2} strike={:.2}", spot, strike),
                     CloseReason::Expired       => "expired".into(),
-                    CloseReason::OneDte        => "1 DTE".into(),
+                    CloseReason::OneDte        => "last trading day before expiry".into(),
                     CloseReason::MaxDaysElapsed { days } =>
                         format!("max days elapsed ({}d)", days),
                     CloseReason::EarlyDteRoll { dte } =>
@@ -685,6 +689,40 @@ mod tests {
         assert_eq!(exit_plan(&iwm_fly([0.0; 4])[..1], &off), ExitPlan::SingleLeg);
     }
 
+    /// Alpaca's calendar for late December 2026: Christmas Friday closed.
+    fn december_2026() -> std::sync::Arc<crate::market_data::trading_calendar::TradingCalendar> {
+        let open = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24",
+                    "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"];
+        std::sync::Arc::new(crate::market_data::trading_calendar::TradingCalendar::from_days(
+            open.map(day), day("2026-12-21"), day("2026-12-31")))
+    }
+
+    fn expiry_close(actions: &[ManagementAction]) -> bool {
+        actions.iter().any(|a| matches!(a, ManagementAction::ProfitTake { deferrable: false, reason, .. }
+            if reason.contains("last trading day before expiry")))
+    }
+
+    #[test]
+    fn monday_expiry_after_christmas_closes_on_thursday_the_24th() {
+        let cfg = ManagementConfig { calendar: december_2026(), ..live_like_cfg() };
+        // Healthy marks, inside both P&L exits: only the expiry rule can act.
+        let legs = qqq_fly([22.0, 15.0, 4.0, 1.5]);
+        assert!(!expiry_close(&manage_structure(&legs, &cfg, 100_000.0, day("2026-12-23"))));
+        assert!(expiry_close(&manage_structure(&legs, &cfg, 100_000.0, day("2026-12-24"))));
+        // Without holiday data the bot would wait for the Friday holiday, then
+        // find itself on expiry morning.
+        let weekdays = live_like_cfg();
+        assert!(!expiry_close(&manage_structure(&legs, &weekdays, 100_000.0, day("2026-12-24"))));
+    }
+
+    #[test]
+    fn thursday_expiry_closes_on_wednesday() {
+        let cfg = ManagementConfig { calendar: december_2026(), ..live_like_cfg() };
+        let legs = aapl_long_fly([8.0, 2.0, 6.0, 2.0]);
+        assert!(!expiry_close(&manage_structure(&legs, &cfg, 100_000.0, day("2026-12-29"))));
+        assert!(expiry_close(&manage_structure(&legs, &cfg, 100_000.0, day("2026-12-30"))));
+    }
+
     #[test]
     fn validate_rejects_unreachable_structure_exits() {
         assert!(cfg().validate().is_ok());
@@ -745,6 +783,7 @@ mod tests {
             max_risk_per_symbol_pct: 0.06,
             structure_profit_pct:    0.50,
             structure_stop_pct:      0.50,
+            calendar:                Default::default(),
         }
     }
 

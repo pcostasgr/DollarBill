@@ -128,6 +128,16 @@ pub enum TimeInForce {
     Fok,  // Fill or kill
 }
 
+/// One session from `/v2/calendar` (only listed days are trading days).
+#[derive(Debug, Clone, Deserialize)]
+pub struct CalendarDay {
+    /// `YYYY-MM-DD`
+    pub date: String,
+    /// Session open/close, `HH:MM` ET (early closes show e.g. "13:00").
+    pub open: String,
+    pub close: String,
+}
+
 /// Alpaca market clock — is the market currently open?
 #[derive(Debug, Clone, Deserialize)]
 pub struct Clock {

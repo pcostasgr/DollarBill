@@ -40,6 +40,8 @@ pub struct PositionMonitorConfig {
     pub roll_before_dte: i64,
     /// Risk-free rate used for BSM option repricing (annualised, e.g. 0.045 = 4.5%).
     pub risk_free_rate: f64,
+    /// Trading days, for closing on the last session before expiry.
+    pub calendar: std::sync::Arc<crate::market_data::trading_calendar::TradingCalendar>,
 }
 
 impl Default for PositionMonitorConfig {
@@ -56,6 +58,7 @@ impl Default for PositionMonitorConfig {
             credit_target_pct:      0.50,
             roll_before_dte:        21,
             risk_free_rate:         0.045,
+            calendar:               Default::default(),
         }
     }
 }
@@ -156,7 +159,10 @@ impl PositionMonitor {
                 if remaining <= 0 {
                     return CloseDecision::Close(CloseReason::Expired);
                 }
-                if remaining <= 1 {
+                // Close on the last session before expiry, counting trading
+                // days: a Monday expiry closes on Friday, or Thursday when
+                // Friday is a holiday — never on expiry morning.
+                if today >= self.config.calendar.previous_trading_day(exp_date) {
                     return CloseDecision::Close(CloseReason::OneDte);
                 }
 
@@ -427,6 +433,7 @@ mod tests {
             credit_target_pct: 0.0,   // disabled in unit tests to isolate other checks
             roll_before_dte: 0,        // disabled in unit tests
             risk_free_rate: 0.045,
+            calendar: Default::default(),
         }
     }
 
