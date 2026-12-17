@@ -35,6 +35,10 @@
       "max_strike_drift_pct":  0.02,
       "max_expiry_drift_days": 4
     },
+    "entry_checks": {
+      "max_body_drift_pct":    0.015,
+      "max_wing_mismatch_pct": 0.40
+    },
     "breakout": {
       "consolidation_period":        15,
       "breakout_threshold":          0.20,

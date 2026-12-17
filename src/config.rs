@@ -276,6 +276,9 @@ pub struct BotRuntimeConfig {
     /// Breakout strategy parameters (structure, wings, DTE, thresholds).
     #[serde(default)]
     pub breakout: crate::strategies::breakout::BreakoutConfig,
+    /// Last check of a resolved multi-leg order against live spot.
+    #[serde(default)]
+    pub entry_checks: crate::risk::entry_checks::EntryCheckConfig,
 }
 
 impl BotRuntimeConfig {
@@ -329,6 +332,7 @@ impl Default for BotRuntimeConfig {
             protected_equity:     Vec::new(),
             contract_resolution:  Default::default(),
             breakout:             Default::default(),
+            entry_checks:         Default::default(),
         }
     }
 }

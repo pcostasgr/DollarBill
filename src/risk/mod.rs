@@ -1,4 +1,5 @@
 /// Shared risk enforcement logic used by both the backtesting engine and the live bot.
+pub mod entry_checks;
 pub mod guards;
 pub mod invariants;
 pub mod payoff;

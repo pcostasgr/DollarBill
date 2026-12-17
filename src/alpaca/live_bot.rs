@@ -449,7 +449,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         structure_stop_pct:      bot_cfg.structure_stop_pct,
     };
     // Refuse to run with exits that could never fire.
-    if let Err(e) = mgmt_config.validate() {
+    if let Err(e) = mgmt_config.validate().and_then(|_| bot_cfg.entry_checks.validate()) {
         error!("Invalid exit config: {}", e);
         eprintln!("🚫 Invalid exit config: {e}");
         return;
@@ -1001,6 +1001,23 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                     let mut seen = std::collections::HashSet::new();
                                     if let Some(dup) = legs.iter().find(|l| !seen.insert(l.symbol.clone())) {
                                         reject_reason = Some(format!("{}: legs collapsed to the same contract", dup.symbol));
+                                    }
+                                }
+                                // Final check on the resolved legs against live spot,
+                                // whatever strategy or lookup produced them.
+                                if reject_reason.is_none() {
+                                    use crate::risk::entry_checks::{check_entry_against_spot, EntryLeg};
+                                    let requested_wing = match &sig.action {
+                                        SignalAction::IronButterfly { wing_width, .. }
+                                        | SignalAction::LongIronButterfly { wing_width, .. } => Some(*wing_width),
+                                        _ => None,
+                                    };
+                                    let entry_legs: Vec<_> = legs.iter().map(|l| EntryLeg {
+                                        occ_symbol: &l.symbol,
+                                        buy: matches!(l.side, crate::alpaca::types::OrderSide::Buy),
+                                    }).collect();
+                                    if let Err(e) = check_entry_against_spot(&entry_legs, price, requested_wing, &bot_cfg.entry_checks) {
+                                        reject_reason = Some(format!("entry check: {e}"));
                                     }
                                 }
                                 if let Some(reason) = reject_reason {
