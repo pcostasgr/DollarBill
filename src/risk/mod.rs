@@ -9,4 +9,5 @@ pub use invariants::{BotState, InvariantPosition, InvariantViolation, Invariant,
 pub use payoff::{IdentifiedExposure, OptionExposure, RiskClassification, classify_group, portfolio_max_loss};
 pub use position_management::{
     ManagedPosition, ManagementAction, ManagementConfig, manage_open_positions, manage_structure,
+    ExitPlan, RiskProfile, exit_plan, risk_profile,
 };

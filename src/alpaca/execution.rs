@@ -274,6 +274,7 @@ mod tests {
             max_position_days: 90, itm_proximity_pct: 0.03, roll_trigger_pct: 0.05,
             block_long_premium: true, max_portfolio_delta_pct: 0.0,
             protected_equity: Default::default(), max_risk_per_symbol_pct: 0.0,
+            structure_profit_pct: 0.5, structure_stop_pct: 0.5,
         };
         let today = chrono::NaiveDate::from_ymd_opt(2030, 1, 2).unwrap();
         let actions = manage_open_positions(&managed_positions(&pos, 70.0, 0.25, &Default::default()), &config, 100_000.0, today);

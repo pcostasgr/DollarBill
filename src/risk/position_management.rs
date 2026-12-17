@@ -94,6 +94,32 @@ pub struct ManagementConfig {
     /// (strike × |qty| × 100 ≤ equity × limit).  0.0 = disabled.
     /// Default: 0.06 (6% per symbol — stops concentration before it's catastrophic).
     pub max_risk_per_symbol_pct: f64,
+    /// Multi-leg structures with capped risk: take profit once P&L reaches this
+    /// fraction of the structure's max gain (0.50 = half the max gain). Must be
+    /// in (0, 1); 0.0 disables. Replaces the credit-multiple rules for them.
+    pub structure_profit_pct: f64,
+    /// Multi-leg structures with capped risk: stop once the loss reaches this
+    /// fraction of the structure's max loss. Must be in (0, 1); 0.0 disables.
+    pub structure_stop_pct: f64,
+}
+
+impl ManagementConfig {
+    /// Reject settings under which a structure exit could never fire.
+    /// A fraction of max gain/loss is only reachable before expiry when it is
+    /// strictly between 0 and 1; 0.0 explicitly disables the rule.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, v) in [("structure_profit_pct", self.structure_profit_pct),
+                          ("structure_stop_pct", self.structure_stop_pct)] {
+            if !(v == 0.0 || (v > 0.0 && v < 1.0)) {
+                return Err(format!("{name} = {v} is unreachable: use a fraction in (0, 1), or 0 to disable"));
+            }
+        }
+        if self.structure_profit_pct == 0.0 && self.structure_stop_pct == 0.0 {
+            return Err("structure_profit_pct and structure_stop_pct are both 0: \
+                multi-leg positions would only ever close at expiry".into());
+        }
+        Ok(())
+    }
 }
 
 impl Default for ManagementConfig {
@@ -113,6 +139,8 @@ impl Default for ManagementConfig {
             max_portfolio_delta_pct:  0.003,
             protected_equity:         HashSet::new(),
             max_risk_per_symbol_pct:  0.06,
+            structure_profit_pct:     0.50,
+            structure_stop_pct:       0.50,
         }
     }
 }
@@ -343,7 +371,105 @@ pub fn manage_structure(
     actions
 }
 
+/// Expiration payoff bounds of a structure, in the same units as its P&L
+/// (per share, summed over signed leg quantities; ×100 for dollars).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RiskProfile {
+    /// Best payoff at expiry, entry premium included.
+    pub max_gain: f64,
+    /// Worst payoff at expiry as a positive number, entry premium included.
+    pub max_loss: f64,
+}
+
+/// Max gain and max loss at expiry for a structure whose payoff is capped on
+/// both sides. `None` when either side is unbounded (net long or short calls),
+/// when legs span several expiries, or when an entry price is unknown.
+///
+/// The payoff is piecewise linear with kinks only at the strikes, so with net
+/// call quantity zero its extremes lie at spot 0 or at a strike.
+pub fn risk_profile(legs: &[ManagedPosition]) -> Option<RiskProfile> {
+    let mut expiry: Option<String> = None;
+    let mut parts = Vec::with_capacity(legs.len());
+    let mut credit = 0.0;
+    for leg in legs {
+        let occ = parse_occ(leg.occ_symbol.as_deref()?)?;
+        let entry = leg.entry_premium.filter(|e| e.is_finite() && *e >= 0.0)?;
+        if !leg.qty.is_finite() || leg.qty == 0.0 { return None; }
+        if expiry.get_or_insert_with(|| occ.expiry_str.clone()) != &occ.expiry_str { return None; }
+        credit += -leg.qty * entry;
+        parts.push((occ.is_call, occ.strike, leg.qty));
+    }
+    if parts.is_empty() { return None; }
+    let net_calls: f64 = parts.iter().filter(|p| p.0).map(|p| p.2).sum();
+    if net_calls.abs() > 1e-9 { return None; }
+    let payoff = |spot: f64| credit + parts.iter().map(|&(is_call, k, q)|
+        q * if is_call { (spot - k).max(0.0) } else { (k - spot).max(0.0) }).sum::<f64>();
+    let (lo, hi) = std::iter::once(0.0).chain(parts.iter().map(|p| p.1))
+        .map(payoff)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let profile = RiskProfile { max_gain: hi, max_loss: -lo };
+    (profile.max_gain.is_finite() && profile.max_loss.is_finite()
+        && profile.max_gain > 0.0 && profile.max_loss > 0.0).then_some(profile)
+}
+
+/// Which P&L exits apply to a position and where they sit, for logging and
+/// for refusing positions that nothing but expiry could ever close.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExitPlan {
+    /// Single leg: managed by the per-leg credit/stop/ITM rules.
+    SingleLeg,
+    /// Capped-risk structure: exits as fractions of max gain / max loss.
+    /// Dollar levels are `None` when that rule is disabled.
+    RiskBased { profile: RiskProfile, take_profit_at: Option<f64>, stop_at: Option<f64> },
+    /// Structure without a capped two-sided payoff: legacy credit-multiple rules.
+    CreditMultiple,
+}
+
+impl ExitPlan {
+    /// True when some P&L exit (not only expiry) can close the position.
+    pub fn has_pnl_exit(&self) -> bool {
+        !matches!(self, ExitPlan::RiskBased { take_profit_at: None, stop_at: None, .. })
+    }
+}
+
+impl std::fmt::Display for ExitPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let dollars = |v: f64| format!("${:.0}", v * 100.0);
+        match self {
+            ExitPlan::SingleLeg => write!(f, "single-leg rules"),
+            ExitPlan::CreditMultiple => write!(f, "credit-multiple rules (payoff not capped on both sides)"),
+            ExitPlan::RiskBased { profile, take_profit_at, stop_at } => {
+                let tp = take_profit_at.map(|v| format!("+{}", dollars(v))).unwrap_or_else(|| "off".into());
+                let sl = stop_at.map(|v| format!("-{}", dollars(v))).unwrap_or_else(|| "off".into());
+                write!(f, "take profit {tp} of max gain {}, stop {sl} of max loss {}",
+                    dollars(profile.max_gain), dollars(profile.max_loss))
+            }
+        }
+    }
+}
+
+/// The exit plan `manage_structure` applies to these legs under `config`.
+pub fn exit_plan(legs: &[ManagedPosition], config: &ManagementConfig) -> ExitPlan {
+    if legs.len() <= 1 { return ExitPlan::SingleLeg; }
+    match risk_profile(legs) {
+        Some(profile) => ExitPlan::RiskBased {
+            profile,
+            take_profit_at: (config.structure_profit_pct > 0.0)
+                .then_some(config.structure_profit_pct * profile.max_gain),
+            stop_at: (config.structure_stop_pct > 0.0)
+                .then_some(config.structure_stop_pct * profile.max_loss),
+        },
+        None => ExitPlan::CreditMultiple,
+    }
+}
+
 /// Net P&L check for a multi-leg structure; `None` = hold (or marks unknown).
+///
+/// Capped-risk structures exit at fractions of their max gain and max loss,
+/// which are reachable for credit and debit structures alike. A multiple of
+/// the entry credit is not: a butterfly can never cost more to close than its
+/// widest wing, so a 5x-credit stop never fires. Structures without a capped
+/// payoff keep the credit-multiple rules.
 fn structure_pnl_action(legs: &[ManagedPosition], config: &ManagementConfig) -> Option<ManagementAction> {
     let symbol = legs.first()?.symbol.clone();
     // Signed so that a credit received / a cost to close are positive.
@@ -358,17 +484,32 @@ fn structure_pnl_action(legs: &[ManagedPosition], config: &ManagementConfig) -> 
         entry_credit += -leg.qty * entry;
         close_cost   += -leg.qty * mark;
     }
+    let pnl = entry_credit - close_cost;            // per share; ×100 for dollars
+    let pnl_str = format!("{}${:.0}", if pnl >= 0.0 { "+" } else { "-" }, (pnl * 100.0).abs());
+    let profit = |reason: String| ManagementAction::ProfitTake {
+        symbol: symbol.clone(), occ: None, reason, deferrable: true,
+    };
+
+    if let ExitPlan::RiskBased { profile, take_profit_at, stop_at } = exit_plan(legs, config) {
+        if take_profit_at.is_some_and(|level| pnl >= level) {
+            return Some(profit(format!("structure took {:.0}% of max gain, P&L {}",
+                pnl / profile.max_gain * 100.0, pnl_str)));
+        }
+        if stop_at.is_some_and(|level| -pnl >= level) {
+            return Some(ManagementAction::DefensiveClose {
+                symbol, occ: None,
+                reason: format!("structure stop: lost {:.0}% of max loss, P&L {}",
+                    -pnl / profile.max_loss * 100.0, pnl_str),
+            });
+        }
+        return None;
+    }
+
     let basis = entry_credit.abs();
     if basis < 0.01 {
         return None;
     }
-    let pnl = entry_credit - close_cost;            // per share; ×100 for dollars
     let ratio = 1.0 - pnl / basis;                  // = close_cost / credit for a credit
-    let pnl_str = format!("{}${:.0}", if pnl >= 0.0 { "+" } else { "-" }, (pnl * 100.0).abs());
-
-    let profit = |reason: String| ManagementAction::ProfitTake {
-        symbol: symbol.clone(), occ: None, reason, deferrable: true,
-    };
     if config.credit_target_pct > 0.0 && ratio <= 1.0 - config.credit_target_pct {
         return Some(profit(format!("structure credit {:.0}% captured, P&L {}", (1.0 - ratio) * 100.0, pnl_str)));
     }
@@ -430,7 +571,7 @@ mod tests {
 
     #[test]
     fn structure_profit_target_uses_net_value() {
-        // Close cost 0.50 vs credit 6.13 → 8% remaining ≤ 10% target.
+        // Close cost 0.50 vs credit 6.13 → +5.63, over half the 6.13 max gain.
         let legs = iwm_fly([0.40, 0.00, 0.10, 0.00]);
         let actions = manage_structure(&legs, &live_like_cfg(), 100_000.0, day("2026-12-24"));
         assert!(actions.iter().any(|a| matches!(a,
@@ -439,12 +580,120 @@ mod tests {
 
     #[test]
     fn structure_stop_loss_uses_net_value() {
-        let mut c = live_like_cfg();
-        c.stop_loss_pct = 2.0;
-        // Close cost 13.0 vs credit 6.13 → 212% of entry.
-        let legs = iwm_fly([14.0, 6.0, 5.0, 0.0]);
-        let actions = manage_structure(&legs, &c, 100_000.0, day("2026-12-15"));
-        assert!(actions.iter().any(|a| matches!(a, ManagementAction::DefensiveClose { .. })), "{actions:?}");
+        // Max loss is 15 − 6.13 = 8.87; the stop sits at half of it (4.435).
+        // Close cost 10.0 → −3.87: hold. Close cost 11.0 → −4.87: stop.
+        let held = manage_structure(&iwm_fly([6.0, 0.0, 4.0, 0.0]), &live_like_cfg(), 100_000.0, day("2026-12-15"));
+        assert!(held.iter().all(|a| matches!(a, ManagementAction::Hold)), "{held:?}");
+        let stopped = manage_structure(&iwm_fly([7.0, 0.0, 4.0, 0.0]), &live_like_cfg(), 100_000.0, day("2026-12-15"));
+        assert!(stopped.iter().any(|a| matches!(a,
+            ManagementAction::DefensiveClose { reason, .. } if reason.contains("-$487"))), "{stopped:?}");
+    }
+
+    /// One leg of a structure; `qty` signed, `strike_code` like "C00613000".
+    fn leg(root: &str, expiry: &str, strike_code: &str, qty: f64, entry: f64, mark: f64) -> ManagedPosition {
+        let yymmdd = format!("{}{}{}", &expiry[2..4], &expiry[5..7], &expiry[8..10]);
+        ManagedPosition {
+            symbol: root.into(), occ_symbol: Some(format!("{root}{yymmdd}{strike_code}")), qty,
+            entry_premium: Some(entry), expires_at: Some(expiry.into()),
+            entry_date: "2026-12-15T16:41:14Z".into(), roll_count: 0,
+            current_mark: mark, spot: 600.0, sigma: 0.2,
+        }
+    }
+
+    /// QQQ short iron butterfly opened off-center on 2026-12-15 (spot ≈ 633):
+    /// short 613 C/P, long 622C / 600P, credit 8.79.
+    fn qqq_fly(marks: [f64; 4]) -> Vec<ManagedPosition> {
+        let e = "2026-12-28";
+        vec![leg("QQQ", e, "C00613000", -1.0, 26.62, marks[0]), leg("QQQ", e, "C00622000", 1.0, 20.24, marks[1]),
+             leg("QQQ", e, "P00613000", -1.0, 6.47, marks[2]), leg("QQQ", e, "P00600000", 1.0, 4.06, marks[3])]
+    }
+
+    /// AAPL long iron butterfly opened 2026-12-16, 2 lots: long 325 C/P,
+    /// short 340C / 310P, debit 10.49.
+    fn aapl_long_fly(marks: [f64; 4]) -> Vec<ManagedPosition> {
+        let e = "2026-12-31";
+        vec![leg("AAPL", e, "C00325000", 2.0, 7.75, marks[0]), leg("AAPL", e, "C00340000", -2.0, 1.79, marks[1]),
+             leg("AAPL", e, "P00325000", 2.0, 6.60, marks[2]), leg("AAPL", e, "P00310000", -2.0, 2.07, marks[3])]
+    }
+
+    fn close(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
+
+    #[test]
+    fn risk_profile_includes_entry_premium_and_wing_widths() {
+        let iwm = risk_profile(&iwm_fly([0.0; 4])).unwrap();
+        assert!(close(iwm.max_gain, 6.13) && close(iwm.max_loss, 15.0 - 6.13), "{iwm:?}");
+        // Off-center fly: only the 13-wide put wing can lose.
+        let qqq = risk_profile(&qqq_fly([0.0; 4])).unwrap();
+        assert!(close(qqq.max_gain, 8.79) && close(qqq.max_loss, 13.0 - 8.79), "{qqq:?}");
+        // Debit structure, 2 lots: gain (15 − 10.49) × 2, loss 10.49 × 2.
+        let aapl = risk_profile(&aapl_long_fly([0.0; 4])).unwrap();
+        assert!(close(aapl.max_gain, 4.51 * 2.0) && close(aapl.max_loss, 10.49 * 2.0), "{aapl:?}");
+    }
+
+    #[test]
+    fn risk_profile_refuses_uncapped_or_mixed_expiry_structures() {
+        // Ratio spread: one long call against two short calls → unbounded loss.
+        let ratio = vec![leg("SPY", "2026-12-28", "C00700000", 1.0, 5.0, 5.0),
+                         leg("SPY", "2026-12-28", "C00710000", -2.0, 2.0, 2.0)];
+        assert_eq!(risk_profile(&ratio), None);
+        assert_eq!(exit_plan(&ratio, &cfg()), ExitPlan::CreditMultiple);
+        let calendar = vec![leg("SPY", "2026-12-28", "C00700000", -1.0, 5.0, 5.0),
+                            leg("SPY", "2027-01-15", "C00700000", 1.0, 7.0, 7.0)];
+        assert_eq!(risk_profile(&calendar), None);
+        let mut unpriced = iwm_fly([0.0; 4]);
+        unpriced[1].entry_premium = None;
+        assert_eq!(risk_profile(&unpriced), None);
+    }
+
+    #[test]
+    fn off_center_fly_reaches_its_stop_where_the_credit_multiple_never_could() {
+        // QQQ at 590 near expiry: the structure costs its full 13-wide put wing.
+        let worst = qqq_fly([0.0, 0.0, 23.0, 10.0]);
+        let legacy = ManagementConfig { structure_profit_pct: 0.0, structure_stop_pct: 0.0, ..live_like_cfg() };
+        // Only the credit-multiple rules would apply if the payoff were not capped:
+        // 13 / 8.79 = 148% of credit, far below the live 500% stop.
+        let legacy_ratio = 13.0 / 8.79;
+        assert!(legacy_ratio < legacy.stop_loss_pct);
+        let actions = manage_structure(&worst, &live_like_cfg(), 100_000.0, day("2026-12-24"));
+        assert!(actions.iter().any(|a| matches!(a,
+            ManagementAction::DefensiveClose { reason, .. } if reason.contains("100% of max loss"))), "{actions:?}");
+    }
+
+    #[test]
+    fn long_butterfly_takes_profit_on_a_fraction_of_max_gain() {
+        // Structure worth 13.80 vs 10.49 paid: +3.31 a lot, 73% of the 4.51 max gain.
+        let legs = aapl_long_fly([15.5, 2.0, 0.3, 0.0]);
+        let actions = manage_structure(&legs, &live_like_cfg(), 100_000.0, day("2026-12-22"));
+        assert!(actions.iter().any(|a| matches!(a,
+            ManagementAction::ProfitTake { deferrable: true, reason, .. } if reason.contains("+$662"))), "{actions:?}");
+        // The credit-multiple rule would still hold here (68% of the debit
+        // "remaining" vs a 10% target), and it needs the structure worth 1.9x the
+        // debit, which is more than the 15-wide wings can ever pay.
+        assert!(1.0 - 3.31 / 10.49 > live_like_cfg().profit_target_pct);
+        // Losing 40% of the debit stays below the 50%-of-max-loss stop.
+        let down = manage_structure(&aapl_long_fly([6.0, 1.5, 2.0, 0.2]), &live_like_cfg(), 100_000.0, day("2026-12-22"));
+        assert!(down.iter().all(|a| matches!(a, ManagementAction::Hold)), "{down:?}");
+    }
+
+    #[test]
+    fn exit_plan_describes_levels_and_flags_expiry_only_positions() {
+        let plan = exit_plan(&iwm_fly([0.0; 4]), &live_like_cfg());
+        assert_eq!(plan.to_string(), "take profit +$306 of max gain $613, stop -$444 of max loss $887");
+        assert!(plan.has_pnl_exit());
+        let off = ManagementConfig { structure_profit_pct: 0.0, structure_stop_pct: 0.0, ..live_like_cfg() };
+        assert!(!exit_plan(&iwm_fly([0.0; 4]), &off).has_pnl_exit());
+        assert_eq!(exit_plan(&iwm_fly([0.0; 4])[..1], &off), ExitPlan::SingleLeg);
+    }
+
+    #[test]
+    fn validate_rejects_unreachable_structure_exits() {
+        assert!(cfg().validate().is_ok());
+        for (profit, stop) in [(1.0, 0.5), (0.5, 5.0), (-0.1, 0.5), (0.5, f64::NAN), (0.0, 0.0)] {
+            let c = ManagementConfig { structure_profit_pct: profit, structure_stop_pct: stop, ..cfg() };
+            assert!(c.validate().is_err(), "{profit} / {stop} should be rejected");
+        }
+        let one_sided = ManagementConfig { structure_profit_pct: 0.0, ..cfg() };
+        assert!(one_sided.validate().is_ok());
     }
 
     #[test]
@@ -494,6 +743,8 @@ mod tests {
             max_portfolio_delta_pct: 0.003,
             protected_equity:        HashSet::new(),
             max_risk_per_symbol_pct: 0.06,
+            structure_profit_pct:    0.50,
+            structure_stop_pct:      0.50,
         }
     }
 

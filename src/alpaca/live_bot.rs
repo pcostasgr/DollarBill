@@ -92,6 +92,18 @@ fn candidate_record(order: &crate::alpaca::types::OptionsOrderRequest, root: &st
         premium_collected: None, occ_symbol: None, roll_count: 0, legs })
 }
 
+/// Log where a position's P&L exits sit; warn loudly when only expiry can close it.
+fn report_exit_plan(pos: &persistence::PositionRecord, config: &ManagementConfig) {
+    let plan = crate::risk::exit_plan(&managed_positions(pos, 0.0, 0.0, &HashMap::new()), config);
+    if plan.has_pnl_exit() {
+        info!("Exit plan [{}]: {}", pos.symbol, plan);
+        println!("  🎯 {} exits: {}", pos.symbol, plan);
+    } else {
+        warn!("NO P&L EXIT [{}]: {} — only expiry will close this position", pos.symbol, plan);
+        println!("  ⚠️  {} has no reachable P&L exit ({}) — only expiry will close it", pos.symbol, plan);
+    }
+}
+
 /// Build a marked risk snapshot; incomplete marks block entries, never erase risk.
 fn marked_book(records: &HashMap<String, persistence::PositionRecord>,
     marks: &HashMap<String, (f64, f64, Instant)>, now: chrono::DateTime<Utc>)
@@ -433,7 +445,18 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
         max_portfolio_delta_pct: 0.003,
         protected_equity:        protected_equity_set.clone(),
         max_risk_per_symbol_pct: bot_cfg.max_risk_per_symbol_pct,
+        structure_profit_pct:    bot_cfg.structure_profit_pct,
+        structure_stop_pct:      bot_cfg.structure_stop_pct,
     };
+    // Refuse to run with exits that could never fire.
+    if let Err(e) = mgmt_config.validate() {
+        error!("Invalid exit config: {}", e);
+        eprintln!("🚫 Invalid exit config: {e}");
+        return;
+    }
+    for pos in open_positions.values() {
+        report_exit_plan(pos, &mgmt_config);
+    }
     // Re-entry cooldown: after closing a position, block new entries on that
     // symbol for `reentry_cooldown_secs` (config).
     let mut cooldown = CooldownTracker::new(bot_cfg.reentry_cooldown_secs);
@@ -1079,6 +1102,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                     open_positions.insert(sym.clone(), pos.clone());
                                     info!("Order submitted: id={} sym={} status={} strategy={}",
                                         filled.id, sym, filled.status, sig.strategy_name);
+                                    report_exit_plan(&pos, &mgmt_config);
                                     println!("    Submitted: {} ({})", filled.id, filled.status);
                                     // ── P3.3 Greeks / portfolio-risk alert ────────────
                                     if let Ok(book) = marked_book(&open_positions, &risk_marks, Utc::now()) {

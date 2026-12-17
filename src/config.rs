@@ -204,6 +204,14 @@ pub struct BotRuntimeConfig {
     #[serde(default = "BotRuntimeConfig::default_stop_loss_pct")]
     pub stop_loss_pct: f64,
     /// Force-close any open position after this many calendar days regardless of P&L.
+    /// Multi-leg structures with capped risk: take profit at this fraction of
+    /// the structure's max gain (0–1, exclusive; 0 disables).
+    #[serde(default = "BotRuntimeConfig::default_structure_exit_pct")]
+    pub structure_profit_pct: f64,
+    /// Multi-leg structures with capped risk: stop at this fraction of the
+    /// structure's max loss (0–1, exclusive; 0 disables).
+    #[serde(default = "BotRuntimeConfig::default_structure_exit_pct")]
+    pub structure_stop_pct: f64,
     #[serde(default = "BotRuntimeConfig::default_max_position_days")]
     pub max_position_days: i64,
     /// Minimum HV percentile vs 252-day history required to enter a short-vol
@@ -279,6 +287,7 @@ impl BotRuntimeConfig {
     fn default_profit_target_pct()    -> f64  { 0.50 }
     fn default_stop_loss_pct()        -> f64  { 2.00 }
     fn default_max_position_days()    -> i64  { 21   }
+    fn default_structure_exit_pct()   -> f64  { 0.50 }
     fn default_min_vol_percentile()   -> f64  { 0.40 }
     fn default_itm_proximity_pct()     -> f64  { 0.03 }
     fn default_roll_trigger_pct()      -> f64  { 0.05 }
@@ -302,6 +311,8 @@ impl Default for BotRuntimeConfig {
             min_prices_for_hv:    Self::default_min_prices_for_hv(),
             profit_target_pct:    Self::default_profit_target_pct(),
             stop_loss_pct:        Self::default_stop_loss_pct(),
+            structure_profit_pct: Self::default_structure_exit_pct(),
+            structure_stop_pct:   Self::default_structure_exit_pct(),
             max_position_days:    Self::default_max_position_days(),
             min_vol_percentile:   Self::default_min_vol_percentile(),
             itm_proximity_pct:    Self::default_itm_proximity_pct(),

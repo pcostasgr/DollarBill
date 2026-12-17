@@ -17,6 +17,8 @@
     "min_hold_secs": 1800,
     "max_collateral_pct_per_position": 10.0,
     "stop_loss_pct":        5.00,
+    "structure_profit_pct": 0.50,
+    "structure_stop_pct":   0.50,
     "max_position_days":    45,
     "min_vol_percentile":   0.05,
     "itm_proximity_pct":    0.05,

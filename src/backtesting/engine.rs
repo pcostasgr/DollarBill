@@ -1665,6 +1665,9 @@ impl BacktestEngine {
             max_portfolio_delta_pct: 0.0,
             protected_equity: Default::default(),
             max_risk_per_symbol_pct: 0.0,
+            // The backtester manages single short legs only; structure rules don't apply.
+            structure_profit_pct: 0.5,
+            structure_stop_pct: 0.5,
         };
 
         let managed: Vec<ManagedPosition> = snapshots.iter().map(|(_, m)| m.clone()).collect();
