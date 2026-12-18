@@ -40,13 +40,13 @@ restart (2026-12-18, 18:48–18:54 CET). The service ran cleanly over that windo
 no errors, no restarts, no orders. These are cleanups and open questions, not
 outages.
 
-### 1. Portfolio delta blocking all entries — ✅ resolved (beta-weighted netting)
+### 1. Portfolio delta blocking all entries — ✅ resolved (beta netting + chain-IV marks)
 
 **Seen:** In every entry attempt, the risk gate reported
 `Portfolio delta 43–52% exceeds limit 30.0%`. That blocked all new entries.
 The only open book was three iron butterflies (AAPL, GOOGL, IWM; equity ≈ $64k).
 
-**Finding — the delta was real, not a marking bug.** Alpaca's own leg Greeks
+**Finding 1 — the book really was directional.** Alpaca's own leg Greeks
 give a gross 50.0% (the bot reported 52.3%). Two flies had moved away from
 their centre strikes, so they had become directional:
 
@@ -72,8 +72,25 @@ added up to $32k instead of mostly cancelling.
   It stops a large single-name exposure from hiding behind netting.
 - The post-order DELTA HEDGE ALERT uses the same netted measure.
 
-With 252-day betas (AAPL 0.69, GOOGL 1.34, IWM 1.19), the live book is
-≈ −$8.6k SPY delta (13.5%), with gross 50%. Both are under their limits.
+With 252-day betas (AAPL 0.69, GOOGL 1.34, IWM 1.19), the broker's Greeks put
+the live book at ≈ −$11k SPY delta (17.5%), with gross ≈ 52%. Both are under
+their limits.
+
+**Finding 2 — the bot's own marks were noisy.** After the netting went live,
+the gate reported 72% beta-weighted delta, while the broker's Greeks gave
+17.5%. `marked_book` priced each leg with Black-Scholes at the symbol's
+realized **tick** volatility, which swings wildly over minutes (GLD 74–174%,
+META 73% → 19% between restarts). A low tick vol on AAPL prices its in-the-money
+325 legs as near-certain (≈ +$62k delta). A high one on IWM flattens its fly
+towards zero. Together they give ≈ 70%. The earlier 52% gross only happened to
+match the broker's figure.
+
+**Fix 2:** risk marks now use the options chain's ATM IV per symbol
+(`mark_sigma` in `src/alpaca/live_bot.rs`). They use fresh chain IV first, then
+chain IV up to 1 h old, and fall back to tick vol only when neither exists.
+That brings the bot's leg deltas in line with the broker's. It also lets
+positions be marked as soon as chain IV is cached, without waiting for tick vol
+to warm up. Exit and signal logic still use their existing volatility inputs.
 
 **Follow-ups:**
 - Betas come from the bundled CSVs, whose latest bar is 2026-09-18. Refresh

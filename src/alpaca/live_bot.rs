@@ -141,6 +141,21 @@ fn load_market_betas<'a>(symbols: impl IntoIterator<Item = &'a String>) -> HashM
     betas
 }
 
+/// Oldest chain IV, in seconds, still preferred over tick volatility for marks.
+const MARK_CHAIN_IV_MAX_AGE_SECS: u64 = 3600;
+
+/// Volatility for marking the risk book: fresh chain IV, else chain IV up to
+/// [`MARK_CHAIN_IV_MAX_AGE_SECS`] old, else realized tick volatility. Tick
+/// volatility over a few minutes is too noisy to price option deltas on.
+fn mark_sigma(fresh_chain_iv: Option<f64>, last_chain_iv: Option<f64>,
+    chain_iv_age_secs: Option<u64>, tick_sigma: Option<f64>) -> Option<f64> {
+    let usable = |v: &f64| v.is_finite() && *v > 0.0;
+    fresh_chain_iv.filter(usable)
+        .or_else(|| last_chain_iv.filter(|_| chain_iv_age_secs
+            .is_some_and(|a| a <= MARK_CHAIN_IV_MAX_AGE_SECS)).filter(usable))
+        .or_else(|| tick_sigma.filter(usable))
+}
+
 /// Build a marked risk snapshot; incomplete marks block entries, never erase risk.
 fn marked_book(records: &HashMap<String, persistence::PositionRecord>,
     marks: &HashMap<String, (f64, f64, Instant)>, now: chrono::DateTime<Utc>)
@@ -751,8 +766,15 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                     });
 
                 // ── P2.1 Position close check (via shared manage_open_positions) ──
-                if valid_sigma && price.is_finite() && price > 0.0 {
-                    risk_marks.insert(sym.clone(), (price, sigma, Instant::now()));
+                // Mark the book with the options chain's IV: tick-sampled realized
+                // vol swings wildly over minutes and distorts leg deltas.
+                let mark_vol = {
+                    let cache = iv_cache.read().unwrap();
+                    mark_sigma(live_iv, cache.get_stale_iv(&sym), cache.age_secs(&sym),
+                        valid_sigma.then_some(sigma))
+                };
+                if let Some(mark_vol) = mark_vol.filter(|_| price.is_finite() && price > 0.0) {
+                    risk_marks.insert(sym.clone(), (price, mark_vol, Instant::now()));
                 }
                 let risk_ready = match marked_book(&open_positions, &risk_marks, Utc::now()) {
                     Ok(book) => { pm.update_positions(book); true }
@@ -1454,6 +1476,47 @@ mod math_tests {
         let mixed = order(vec![leg("MSFT261218C00500000", OrderSide::Sell),
             leg("MSFT261224C00510000", OrderSide::Buy)]);
         assert!(resolved_entry_budget(&mixed, 2.0).is_err());
+    }
+
+    #[test]
+    fn mark_sigma_prefers_chain_iv_then_tick() {
+        assert_eq!(mark_sigma(Some(0.23), Some(0.30), Some(10), Some(0.02)), Some(0.23));
+        // Expired-but-recent chain IV still beats tick vol.
+        assert_eq!(mark_sigma(None, Some(0.30), Some(MARK_CHAIN_IV_MAX_AGE_SECS), Some(0.02)), Some(0.30));
+        // Too old, or none: fall back to tick vol.
+        assert_eq!(mark_sigma(None, Some(0.30), Some(MARK_CHAIN_IV_MAX_AGE_SECS + 1), Some(0.02)), Some(0.02));
+        assert_eq!(mark_sigma(None, None, None, Some(0.02)), Some(0.02));
+        // Unusable values are skipped; nothing usable means no mark.
+        assert_eq!(mark_sigma(Some(f64::NAN), None, None, Some(0.18)), Some(0.18));
+        assert_eq!(mark_sigma(Some(0.0), Some(-1.0), Some(0), None), None);
+    }
+
+    /// The live AAPL long iron fly (body 325, wings 310/340, spot 337.58).
+    /// Marked at a noisy 2% tick vol its delta is ~3× the 22.8% chain-IV mark,
+    /// which tracks the broker's ~+$15k.
+    #[test]
+    fn chain_iv_marks_keep_fly_delta_near_broker() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T18:35:00Z").unwrap().with_timezone(&Utc);
+        let leg = |occ: &str, qty: f64| persistence::PositionLegRecord {
+            occ_symbol: occ.into(), qty, entry_price: 1.0 };
+        let record = persistence::PositionRecord {
+            symbol: "AAPL".into(), qty: 0.0, entry_price: 7.75,
+            entry_date: "2026-12-16T20:47:27Z".into(), strategy: Some("Breakout".into()),
+            expires_at: Some("2026-12-31".into()), premium_collected: Some(7.75), occ_symbol: None,
+            roll_count: 0,
+            legs: vec![leg("AAPL261231C00325000", 2.0), leg("AAPL261231C00340000", -2.0),
+                leg("AAPL261231P00310000", -2.0), leg("AAPL261231P00325000", 2.0)],
+        };
+        let records = HashMap::from([("AAPL".to_string(), record)]);
+        let delta_dollars = |sigma: f64| {
+            let marks = HashMap::from([("AAPL".to_string(), (337.58, sigma, Instant::now()))]);
+            let book = marked_book(&records, &marks, now).unwrap();
+            crate::portfolio::RiskAnalyzer::new(64_157.0, Default::default())
+                .calculate_portfolio_greeks(&book).net_exposure
+        };
+        let chain = delta_dollars(0.228);
+        assert!((12_000.0..19_000.0).contains(&chain), "chain-IV delta {}", chain);
+        assert!(delta_dollars(0.02) > 3.0 * chain);
     }
 
     #[test]
