@@ -141,6 +141,58 @@ fn load_market_betas<'a>(symbols: impl IntoIterator<Item = &'a String>) -> HashM
     betas
 }
 
+/// Seconds between repeated warnings while portfolio marking stays blocked.
+const MARK_BLOCK_REMIND_SECS: u64 = 60;
+
+/// What to log for one portfolio-marking result.
+#[derive(Debug, PartialEq)]
+enum MarkingLog {
+    /// Nothing worth more than debug level.
+    Quiet,
+    /// Marking started blocking, its reason changed, or the reminder is due.
+    Blocked { reason: String, blocked_secs: u64, suppressed: u64 },
+    /// Marking works again after being blocked.
+    Restored { blocked_secs: u64 },
+}
+
+/// Rate-limits the "portfolio marking blocks entries" warning, which would
+/// otherwise fire on every tick of every symbol until marks are in place.
+#[derive(Default)]
+struct MarkingLogState {
+    /// Reason, when blocking began, last warning, repeats since that warning.
+    blocked: Option<(String, Instant, Instant, u64)>,
+}
+
+impl MarkingLogState {
+    fn observe(&mut self, result: Result<(), &str>, now: Instant) -> MarkingLog {
+        match (result, self.blocked.as_mut()) {
+            (Ok(()), None) => MarkingLog::Quiet,
+            (Ok(()), Some((_, since, _, _))) => {
+                let blocked_secs = now.duration_since(*since).as_secs();
+                self.blocked = None;
+                MarkingLog::Restored { blocked_secs }
+            }
+            (Err(reason), Some((last, _, warned, suppressed)))
+                if last == reason && now.duration_since(*warned).as_secs() < MARK_BLOCK_REMIND_SECS => {
+                *suppressed += 1;
+                MarkingLog::Quiet
+            }
+            (Err(reason), Some((last, since, warned, suppressed))) => {
+                let log = MarkingLog::Blocked { reason: reason.to_string(),
+                    blocked_secs: now.duration_since(*since).as_secs(), suppressed: *suppressed };
+                *last = reason.to_string();
+                *warned = now;
+                *suppressed = 0;
+                log
+            }
+            (Err(reason), None) => {
+                self.blocked = Some((reason.to_string(), now, now, 0));
+                MarkingLog::Blocked { reason: reason.to_string(), blocked_secs: 0, suppressed: 0 }
+            }
+        }
+    }
+}
+
 /// Oldest chain IV, in seconds, still preferred over tick volatility for marks.
 const MARK_CHAIN_IV_MAX_AGE_SECS: u64 = 3600;
 
@@ -305,6 +357,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     // Decremented after each fill; not incremented on close (conservative).
     let mut remaining_buy_pwr: f64 = buy_pwr;
     let mut risk_marks: HashMap<String, (f64, f64, Instant)> = HashMap::new();
+    let mut marking_log = MarkingLogState::default();
     // Broker marks per option leg (OCC → price), refreshed at most every
     // LEG_MARK_REFRESH_SECS. Multi-leg exits are judged on these, not on a model.
     const LEG_MARK_REFRESH_SECS: u64 = 30;
@@ -776,9 +829,22 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                 if let Some(mark_vol) = mark_vol.filter(|_| price.is_finite() && price > 0.0) {
                     risk_marks.insert(sym.clone(), (price, mark_vol, Instant::now()));
                 }
-                let risk_ready = match marked_book(&open_positions, &risk_marks, Utc::now()) {
+                let marked = marked_book(&open_positions, &risk_marks, Utc::now());
+                match marking_log.observe(marked.as_ref().map(|_| ()).map_err(String::as_str), Instant::now()) {
+                    MarkingLog::Quiet => if let Err(e) = &marked {
+                        debug!("Portfolio marking blocks entries [{}]: {}", sym, e);
+                    },
+                    MarkingLog::Blocked { reason, blocked_secs: 0, .. } =>
+                        warn!("Portfolio marking blocks entries: {} (waiting on marks; repeats suppressed)", reason),
+                    MarkingLog::Blocked { reason, blocked_secs, suppressed } =>
+                        warn!("Portfolio marking blocks entries: {} (blocked {}s, {} repeats suppressed)",
+                            reason, blocked_secs, suppressed),
+                    MarkingLog::Restored { blocked_secs } =>
+                        info!("Portfolio marking restored after {}s; entries unblocked", blocked_secs),
+                }
+                let risk_ready = match marked {
                     Ok(book) => { pm.update_positions(book); true }
-                    Err(e) => { warn!("Portfolio marking blocks entries: {}", e); false }
+                    Err(_) => false,
                 };
                 if risk_ready {
                     let risk = pm.get_portfolio_risk();
@@ -1476,6 +1542,35 @@ mod math_tests {
         let mixed = order(vec![leg("MSFT261218C00500000", OrderSide::Sell),
             leg("MSFT261224C00510000", OrderSide::Buy)]);
         assert!(resolved_entry_budget(&mixed, 2.0).is_err());
+    }
+
+    #[test]
+    fn marking_log_warns_once_then_reminds_and_reports_recovery() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let mut log = MarkingLogState::default();
+        assert_eq!(log.observe(Ok(()), at(0)), MarkingLog::Quiet);
+        let missing = "Missing portfolio mark";
+        assert_eq!(log.observe(Err(missing), at(0)),
+            MarkingLog::Blocked { reason: missing.into(), blocked_secs: 0, suppressed: 0 });
+        for s in 1..MARK_BLOCK_REMIND_SECS {
+            assert_eq!(log.observe(Err(missing), at(s)), MarkingLog::Quiet);
+            assert_eq!(log.observe(Err(missing), at(s)), MarkingLog::Quiet);
+        }
+        // Reminder after the interval, counting the repeats it swallowed.
+        let remind = MARK_BLOCK_REMIND_SECS;
+        assert_eq!(log.observe(Err(missing), at(remind)), MarkingLog::Blocked {
+            reason: missing.into(), blocked_secs: remind, suppressed: 2 * (remind - 1) });
+        assert_eq!(log.observe(Err(missing), at(remind + 1)), MarkingLog::Quiet);
+        // A different reason is reported at once.
+        let stale = "Invalid/stale portfolio mark";
+        assert_eq!(log.observe(Err(stale), at(remind + 2)), MarkingLog::Blocked {
+            reason: stale.into(), blocked_secs: remind + 2, suppressed: 1 });
+        assert_eq!(log.observe(Ok(()), at(remind + 5)), MarkingLog::Restored { blocked_secs: remind + 5 });
+        assert_eq!(log.observe(Ok(()), at(remind + 6)), MarkingLog::Quiet);
+        // A new episode starts fresh.
+        assert_eq!(log.observe(Err(missing), at(500)),
+            MarkingLog::Blocked { reason: missing.into(), blocked_secs: 0, suppressed: 0 });
     }
 
     #[test]

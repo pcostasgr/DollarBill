@@ -99,23 +99,18 @@ to warm up. Exit and signal logic still use their existing volatility inputs.
   the per-position max-loss exits bound it. Revisit `max_gross_delta` if the
   book grows to many single names.
 
-### 2. Quiet the "Missing portfolio mark" warning flood at startup
+### 2. Quiet the "Missing portfolio mark" warning flood at startup — ✅ resolved
 
 **Seen:** About 5,500 `WARN Portfolio marking blocks entries: Missing portfolio
-mark` lines (~120/s) in the first ~45 s after each restart. They stop once every
-open-position symbol has a valid tick volatility.
+mark` lines (~120/s) in the first ~45 s after each restart, one per tick of
+every symbol. Chain-IV marks (item 1) cut the window to ~15 s, but it still
+logged about 1,300 lines.
 
-**Why it matters:** The flood is harmless (blocking entries during warm-up is
-intended), but it buries useful startup lines and bloats the journal.
-
-**Fix options:**
-- Log at `debug!` until each symbol's tick buffer has warmed up, then `warn!`
-  only if a mark is still missing after the warm-up.
-- Or rate-limit it: warn once per symbol per reason, and log again only when the
-  reason changes or after N seconds.
-
-Call site: the `marked_book(...)` match in the tick loop, `src/alpaca/live_bot.rs`
-(`Err(e) => { warn!("Portfolio marking blocks entries: {}", e); false }`).
+**Fix:** `MarkingLogState` in `src/alpaca/live_bot.rs` rate-limits the
+warning. It warns once when marking starts blocking entries, again at once if
+the reason changes, then every `MARK_BLOCK_REMIND_SECS` (60 s) with the blocked
+time and number of suppressed repeats. It logs one `info` line when marking is
+restored. Per-tick repeats go to `debug`, tagged with the symbol.
 
 ### 3. Show leg quantities for restored multi-leg positions
 
