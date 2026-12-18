@@ -8,7 +8,7 @@
 > Phase 3 simulator and shared adapter work is tracked in
 > [docs/execution-phase3.md](docs/execution-phase3.md), with explicit operational limitations.
 
-**Written:** March 21, 2026 · **Updated:** October 4, 2026
+**Written:** March 21, 2026 · **Updated:** December 18, 2026
 **Current verification:** all-target/all-feature check and release build pass;
 1,097 unit/integration executions and 11 doctests pass (counts include repeated
 modules). Strict Clippy fails on 94 distinct existing diagnostics.
@@ -32,6 +32,77 @@ See [Phase 3](docs/execution-phase3.md) for model limits and
 [baseline](docs/baseline.md) for evidence. The sections below record the earlier
 development history; their phase numbering and completion claims predate the
 future-map execution milestones.
+
+## Live-service follow-ups (December 2026)
+
+Follow-ups found while watching the first 5 minutes of the v0.1.7 service
+restart (2026-12-18, 18:48–18:54 CET). The service ran cleanly over that window:
+no errors, no restarts, no orders. These are cleanups and open questions, not
+outages.
+
+### 1. Investigate portfolio delta blocking all entries
+
+**Seen:** In every entry attempt, the risk gate reports
+`Portfolio delta 43–51% exceeds limit 30.0%`. That blocks all new entries. The
+only open book is three long iron butterflies (AAPL, GOOGL, IWM, 1 structure
+each, equity ≈ $64k).
+
+**Why it matters:** A long iron butterfly should be close to delta-neutral, so
+about $32k of delta dollars from three 1-lot flies looks too high. If the figure
+is inflated, the bot can't trade until those positions close.
+
+**Where to look:**
+- `marked_book` (`src/alpaca/live_bot.rs`) re-prices each leg with
+  Black-Scholes at `r = 0.05`. It uses the realized **tick** volatility for the
+  underlying, not the chain IV. A low or noisy tick volatility pushes leg deltas
+  toward 0 or 1, which can leave a large net delta per structure.
+- `PortfolioRisk` calculation (`src/portfolio/risk_analytics.rs`, ~L105–151):
+  delta dollars = `delta × qty × 100 × entry_spot`, netted per symbol, then
+  `gross_delta_dollars` sums the absolute values across symbols. Compare against
+  `max_portfolio_delta = 0.3`.
+- Check the leg quantity signs and per-leg `qty` in the restored records.
+
+**Next step:** Log per-symbol delta dollars and per-leg deltas once at startup.
+Compare them with Alpaca's position Greeks, or with deltas recomputed from the
+chain IV. Decide whether to mark legs with the market IV (from `iv_cache`)
+instead of tick volatility.
+
+### 2. Quiet the "Missing portfolio mark" warning flood at startup
+
+**Seen:** About 5,500 `WARN Portfolio marking blocks entries: Missing portfolio
+mark` lines (~120/s) in the first ~45 s after each restart. They stop once every
+open-position symbol has a valid tick volatility.
+
+**Why it matters:** The flood is harmless (blocking entries during warm-up is
+intended), but it buries useful startup lines and bloats the journal.
+
+**Fix options:**
+- Log at `debug!` until each symbol's tick buffer has warmed up, then `warn!`
+  only if a mark is still missing after the warm-up.
+- Or rate-limit it: warn once per symbol per reason, and log again only when the
+  reason changes or after N seconds.
+
+Call site: the `marked_book(...)` match in the tick loop, `src/alpaca/live_bot.rs`
+(`Err(e) => { warn!("Portfolio marking blocks entries: {}", e); false }`).
+
+### 3. Show leg quantities for restored multi-leg positions
+
+**Seen:** The startup listing prints `AAPL qty=0 @ $7.75 [Breakout]` for each
+iron butterfly. Multi-leg records keep their quantities on `legs`, so the
+top-level `qty` is 0.
+
+**Fix:** In `run_live_bot`'s restore printout (`src/alpaca/live_bot.rs`, the
+`📂 persisted position(s) restored` block), print the structure's leg count and
+quantity (e.g. `AAPL 4 legs ×1 @ $7.75`) when `legs` is non-empty.
+
+### 4. Note: P&L exit grace starts at process start
+
+After a restart mid-session, `market_open_at` is set when the bot first sees the
+market open. That means `OPEN_MARK_GRACE_SECS` (300 s) holds structure P&L exits
+for 5 minutes after **every restart**, not only after the opening bell. This is
+probably acceptable, since it waits for fresh leg marks. Keep it in mind when
+restarting near a stop level, and consider
+skipping the grace when the restart happens well after the open.
 
 ---
 
