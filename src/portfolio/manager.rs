@@ -99,6 +99,11 @@ impl PortfolioManager {
         self.current_positions = positions;
     }
 
+    /// Set per-underlying market betas used to net portfolio delta.
+    pub fn set_betas(&mut self, betas: HashMap<String, f64>) {
+        self.risk_analyzer.set_betas(betas);
+    }
+
     /// Update current capital
     pub fn update_capital(&mut self, capital: f64) {
         self.current_capital = capital;

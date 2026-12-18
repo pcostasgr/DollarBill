@@ -19,7 +19,7 @@ use crate::market_data::spot_price::fetch_spot;
 use crate::models::bs_mod::{compute_historical_vol, compute_historical_vol_ticks, black_scholes_call, black_scholes_put};
 use crate::models::heston::heston_start;
 use crate::persistence;
-use crate::portfolio::{PortfolioManager, PortfolioConfig};
+use crate::portfolio::{PortfolioManager, PortfolioConfig, estimate_beta};
 use crate::portfolio::position_monitor::CooldownTracker;
 use crate::strategies::{
     SignalAction, StrategyRegistry,
@@ -114,6 +114,33 @@ fn report_exit_plan(pos: &persistence::PositionRecord, config: &ManagementConfig
     }
 }
 
+/// Trading days of daily returns used for each underlying's SPY beta.
+const BETA_WINDOW_DAYS: usize = 252;
+
+/// SPY betas for `symbols` from the bundled daily CSVs. A symbol whose beta
+/// cannot be estimated is left out, so the delta gate counts it unnetted.
+fn load_market_betas<'a>(symbols: impl IntoIterator<Item = &'a String>) -> HashMap<String, f64> {
+    let mut betas = HashMap::new();
+    let market = match load_csv_closes("data/spy_five_year.csv") {
+        Ok(m) => m,
+        Err(e) => {
+            warn!("Could not load SPY history for betas: {} — portfolio delta is not netted", e);
+            return betas;
+        }
+    };
+    for sym in symbols {
+        if betas.contains_key(sym) { continue; }
+        let beta = load_csv_closes(&format!("data/{}_five_year.csv", sym.to_lowercase()))
+            .ok()
+            .and_then(|h| estimate_beta(&h, &market, BETA_WINDOW_DAYS));
+        match beta {
+            Some(b) => { println!("  β {} vs SPY: {:.2}", sym, b); betas.insert(sym.clone(), b); }
+            None => warn!("No SPY beta for {} — its delta counts unnetted", sym),
+        }
+    }
+    betas
+}
+
 /// Build a marked risk snapshot; incomplete marks block entries, never erase risk.
 fn marked_book(records: &HashMap<String, persistence::PositionRecord>,
     marks: &HashMap<String, (f64, f64, Instant)>, now: chrono::DateTime<Utc>)
@@ -177,6 +204,8 @@ pub async fn run_live_bot(
         ..PortfolioConfig::default()
     });
     pm.sync_from_account(equity, buy_pwr);
+    // Net delta across underlyings in SPY terms; unbetaed symbols stay gross.
+    pm.set_betas(load_market_betas(symbols.iter().chain(persisted.iter().map(|p| &p.symbol))));
 
     // ── Restore open positions from previous sessions ─────────────────────
     if !persisted.is_empty() {
@@ -1192,11 +1221,11 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                         risk.net_exposure);
                                     // Issue a hedge alert if portfolio delta is too large
                                     let delta_limit = pm.capital() * pm.config().risk_limits.max_portfolio_delta;
-                                    if risk.gross_delta_dollars > delta_limit {
-                                        warn!("DELTA HEDGE ALERT: |Δ|={:.3} exceeds limit {:.3} -- consider hedging",
-                                            risk.gross_delta_dollars, delta_limit);
-                                        println!("  ⚠️  DELTA HEDGE ALERT: |Δ|={:.3} exceeds {:.3} — consider hedging",
-                                            risk.gross_delta_dollars, delta_limit);
+                                    if risk.netted_delta_dollars > delta_limit {
+                                        warn!("DELTA HEDGE ALERT: beta-weighted |Δ$|={:.0} (SPY Δ$={:.0}, gross {:.0}) exceeds limit {:.0} -- consider hedging",
+                                            risk.netted_delta_dollars, risk.beta_weighted_delta, risk.gross_delta_dollars, delta_limit);
+                                        println!("  ⚠️  DELTA HEDGE ALERT: beta-weighted |Δ$|={:.0} exceeds {:.0} — consider hedging",
+                                            risk.netted_delta_dollars, delta_limit);
                                     }
 
                                     let daily_vol_post = sigma / (252.0_f64).sqrt();

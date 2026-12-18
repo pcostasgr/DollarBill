@@ -40,32 +40,47 @@ restart (2026-12-18, 18:48–18:54 CET). The service ran cleanly over that windo
 no errors, no restarts, no orders. These are cleanups and open questions, not
 outages.
 
-### 1. Investigate portfolio delta blocking all entries
+### 1. Portfolio delta blocking all entries — ✅ resolved (beta-weighted netting)
 
-**Seen:** In every entry attempt, the risk gate reports
-`Portfolio delta 43–51% exceeds limit 30.0%`. That blocks all new entries. The
-only open book is three long iron butterflies (AAPL, GOOGL, IWM, 1 structure
-each, equity ≈ $64k).
+**Seen:** In every entry attempt, the risk gate reported
+`Portfolio delta 43–52% exceeds limit 30.0%`. That blocked all new entries.
+The only open book was three iron butterflies (AAPL, GOOGL, IWM; equity ≈ $64k).
 
-**Why it matters:** A long iron butterfly should be close to delta-neutral, so
-about $32k of delta dollars from three 1-lot flies looks too high. If the figure
-is inflated, the bot can't trade until those positions close.
+**Finding — the delta was real, not a marking bug.** Alpaca's own leg Greeks
+give a gross 50.0% (the bot reported 52.3%). Two flies had moved away from
+their centre strikes, so they had become directional:
 
-**Where to look:**
-- `marked_book` (`src/alpaca/live_bot.rs`) re-prices each leg with
-  Black-Scholes at `r = 0.05`. It uses the realized **tick** volatility for the
-  underlying, not the chain IV. A low or noisy tick volatility pushes leg deltas
-  toward 0 or 1, which can leave a large net delta per structure.
-- `PortfolioRisk` calculation (`src/portfolio/risk_analytics.rs`, ~L105–151):
-  delta dollars = `delta × qty × 100 × entry_spot`, netted per symbol, then
-  `gross_delta_dollars` sums the absolute values across symbols. Compare against
-  `max_portfolio_delta = 0.3`.
-- Check the leg quantity signs and per-leg `qty` in the restored records.
+| Symbol | Spot | Structure | Net Δ/unit | Units | Δ$ |
+|---|---|---|---|---|---|
+| AAPL | 337.11 | long 325 body, wings 310/340 | +0.236 | 2 | +$15,878 |
+| GOOGL | 282.46 | short 270 body, wings 255/280 | −0.044 | 1 | −$1,251 |
+| IWM | 266.76 | short 260 body, wings 250/268 | −0.281 | 2 | −$14,981 |
 
-**Next step:** Log per-symbol delta dollars and per-leg deltas once at startup.
-Compare them with Alpaca's position Greeks, or with deltas recomputed from the
-chain IV. Decide whether to mark legs with the market IV (from `iv_cache`)
-instead of tick volatility.
+The gate summed |Δ$| per symbol, so the offsetting AAPL long and IWM short
+added up to $32k instead of mostly cancelling.
+
+**Fix:** the delta gate now checks beta-weighted net delta:
+- `src/portfolio/beta.rs`: `estimate_beta` gives the OLS beta of daily log
+  returns against SPY over the last 252 common trading days.
+- The live bot estimates each traded or held symbol's beta at startup from
+  `data/*_five_year.csv` and passes the map to `PortfolioManager::set_betas`.
+- `RiskAnalyzer` computes the signed SPY-equivalent delta
+  `beta_weighted_delta = Σ βᵢ·Δ$ᵢ`. The limit checks `netted_delta_dollars`,
+  which is |beta-weighted| plus |Δ$| of any symbol without a beta (those are
+  never netted).
+- `max_gross_delta` (100% of equity) is kept as a backstop on the unnetted sum.
+  It stops a large single-name exposure from hiding behind netting.
+- The post-order DELTA HEDGE ALERT uses the same netted measure.
+
+With 252-day betas (AAPL 0.69, GOOGL 1.34, IWM 1.19), the live book is
+≈ −$8.6k SPY delta (13.5%), with gross 50%. Both are under their limits.
+
+**Follow-ups:**
+- Betas come from the bundled CSVs, whose latest bar is 2026-09-18. Refresh
+  the daily data regularly, or estimate betas from live daily bars.
+- Beta-weighting ignores idiosyncratic risk by design. The gross backstop and
+  the per-position max-loss exits bound it. Revisit `max_gross_delta` if the
+  book grows to many single names.
 
 ### 2. Quiet the "Missing portfolio mark" warning flood at startup
 

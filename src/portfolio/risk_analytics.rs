@@ -13,6 +13,8 @@ pub struct PortfolioRisk {
     pub total_vega: f64,
     pub net_exposure: f64,      // Net delta exposure in dollars
     pub gross_exposure: f64,    // Gross exposure (sum of absolute values)
+    /// Signed SPY-equivalent delta dollars: Σ beta × net delta dollars over
+    /// symbols with a known beta.
     pub beta_weighted_delta: f64,
     // Second-order cross-Greeks
     pub total_vanna: f64,       // ∂Δ/∂σ — delta sensitivity to vol
@@ -23,7 +25,11 @@ pub struct PortfolioRisk {
     pub cvar_95: f64,           // 95% Conditional VaR (Expected Shortfall)
     pub cvar_99: f64,           // 99% Conditional VaR (Expected Shortfall)
     pub concentration_risk: f64, // Maximum single position as % of portfolio
+    /// Σ |net delta dollars| per underlying, no cross-symbol netting.
     pub gross_delta_dollars: f64,
+    /// Delta dollars the net-delta limit checks: |beta_weighted_delta| plus
+    /// |net delta dollars| of every symbol without a beta.
+    pub netted_delta_dollars: f64,
     pub gamma_loss_1pct: f64,
     pub vega_loss_1pct: f64,
     pub volga_loss_1pct: f64,
@@ -48,7 +54,7 @@ impl Default for PortfolioRisk {
             cvar_95: 0.0,
             cvar_99: 0.0,
             concentration_risk: 0.0,
-            gross_delta_dollars: 0.0, gamma_loss_1pct: 0.0, vega_loss_1pct: 0.0,
+            gross_delta_dollars: 0.0, netted_delta_dollars: 0.0, gamma_loss_1pct: 0.0, vega_loss_1pct: 0.0,
             volga_loss_1pct: 0.0, charm_loss_1day: 0.0,
         }
     }
@@ -58,12 +64,15 @@ impl Default for PortfolioRisk {
 pub struct RiskAnalyzer {
     portfolio_value: f64,
     risk_limits: RiskLimits,
+    /// Market (SPY) beta per underlying; symbols absent here are not netted.
+    betas: HashMap<String, f64>,
 }
 
 /// Risk limits and constraints
 #[derive(Debug, Clone)]
 pub struct RiskLimits {
-    pub max_portfolio_delta: f64,      // Gross delta dollars / account equity
+    pub max_portfolio_delta: f64,      // Beta-weighted net delta dollars / equity
+    pub max_gross_delta: f64,          // Unnetted Σ|delta dollars| per symbol / equity
     pub max_portfolio_gamma: f64,      // Gamma P&L on 1% spot move / equity
     pub max_portfolio_vega: f64,       // Vega P&L on 0.01 absolute IV move / equity
     pub max_portfolio_volga: f64,      // Volga P&L on 0.01 absolute IV move / equity
@@ -76,7 +85,8 @@ pub struct RiskLimits {
 impl Default for RiskLimits {
     fn default() -> Self {
         Self {
-            max_portfolio_delta: 0.3,     // 30% net delta
+            max_portfolio_delta: 0.3,     // 30% beta-weighted net delta
+            max_gross_delta: 1.0,         // 100% gross delta backstop
             max_portfolio_gamma: 0.1,      // 10% gamma
             max_portfolio_vega: 0.15,      // 15% vega
             max_portfolio_volga: 0.10,     // 10% volga
@@ -93,7 +103,18 @@ impl RiskAnalyzer {
         Self {
             portfolio_value,
             risk_limits,
+            betas: HashMap::new(),
         }
+    }
+
+    /// Set per-underlying market betas used to net delta across symbols.
+    /// Non-finite betas are dropped, so those symbols count at full |delta|.
+    pub fn set_betas(&mut self, betas: HashMap<String, f64>) {
+        self.betas = betas.into_iter().filter(|(_, b)| b.is_finite()).collect();
+    }
+
+    pub fn betas(&self) -> &HashMap<String, f64> {
+        &self.betas
     }
 
     /// Calculate aggregated portfolio Greeks
@@ -147,7 +168,12 @@ impl RiskAnalyzer {
         }
         
         // Net exposure (accounting for long/short)
-        for f in factors.values() {
+        let mut unbetaed_delta_dollars = 0.0;
+        for (symbol, f) in &factors {
+            match self.betas.get(*symbol) {
+                Some(beta) => risk.beta_weighted_delta += beta * f[0],
+                None => unbetaed_delta_dollars += f[0].abs(),
+            }
             risk.gross_delta_dollars += f[0].abs();
             risk.gamma_loss_1pct += f[1].abs();
             risk.vega_loss_1pct += f[2].abs();
@@ -155,6 +181,8 @@ impl RiskAnalyzer {
             risk.charm_loss_1day += f[4].abs();
         }
         
+        risk.netted_delta_dollars = risk.beta_weighted_delta.abs() + unbetaed_delta_dollars;
+
         // Concentration risk
         if !position_values.is_empty() && self.portfolio_value > 0.0 {
             risk.concentration_risk = position_values.iter()
@@ -229,22 +257,31 @@ impl RiskAnalyzer {
     pub fn check_risk_limits(&self, risk: &PortfolioRisk) -> Vec<String> {
         let mut violations = Vec::new();
         if !self.portfolio_value.is_finite() || self.portfolio_value <= 0.0
-            || ![risk.var_95, risk.gross_delta_dollars, risk.gamma_loss_1pct,
+            || ![risk.var_95, risk.gross_delta_dollars, risk.netted_delta_dollars, risk.gamma_loss_1pct,
                 risk.vega_loss_1pct, risk.volga_loss_1pct, risk.charm_loss_1day].iter().all(|v| v.is_finite()) {
             return vec!["Invalid or unmarked portfolio risk inputs".into()];
         }
         
         // Normalize Greeks relative to portfolio value
-        let delta_pct = risk.gross_delta_dollars / self.portfolio_value;
+        let delta_pct = risk.netted_delta_dollars / self.portfolio_value;
+        let gross_delta_pct = risk.gross_delta_dollars / self.portfolio_value;
         let gamma_pct = risk.gamma_loss_1pct / self.portfolio_value;
         let vega_pct = risk.vega_loss_1pct / self.portfolio_value;
         let var_pct = (risk.var_95 / self.portfolio_value) * 100.0;
         
         if delta_pct > self.risk_limits.max_portfolio_delta {
             violations.push(format!(
-                "Portfolio delta {:.1}% exceeds limit {:.1}%",
+                "Portfolio beta-weighted delta {:.1}% exceeds limit {:.1}%",
                 delta_pct * 100.0,
                 self.risk_limits.max_portfolio_delta * 100.0
+            ));
+        }
+
+        if gross_delta_pct > self.risk_limits.max_gross_delta {
+            violations.push(format!(
+                "Portfolio gross delta {:.1}% exceeds limit {:.1}%",
+                gross_delta_pct * 100.0,
+                self.risk_limits.max_gross_delta * 100.0
             ));
         }
         
@@ -518,6 +555,81 @@ mod tests {
         
         // Should have at least one violation (delta or concentration)
         assert!(!violations.is_empty());
+    }
+
+    fn delta_only(delta: f64) -> Greeks {
+        Greeks { price: 2.0, delta, gamma: 0.0, theta: 0.0, vega: 0.0, rho: 0.0 }
+    }
+
+    fn has_violation(violations: &[String], needle: &str) -> bool {
+        violations.iter().any(|v| v.contains(needle))
+    }
+
+    /// The live AAPL/IWM case: offsetting deltas on two correlated names.
+    /// +$20k AAPL and −$20k IWM delta dollars on $100k equity.
+    fn offsetting_book() -> Vec<Position> {
+        vec![
+            create_test_position_with_greeks(1, "AAPL", 2, 2.0, delta_only(1.0)),
+            create_test_position_with_greeks(2, "IWM", -2, 2.0, delta_only(1.0)),
+        ]
+    }
+
+    #[test]
+    fn test_unbetaed_delta_is_not_netted() {
+        let analyzer = RiskAnalyzer::new(100_000.0, RiskLimits::default());
+        let risk = analyzer.calculate_portfolio_greeks(&offsetting_book());
+        assert!((risk.gross_delta_dollars - 40_000.0).abs() < 1e-6);
+        assert!((risk.netted_delta_dollars - 40_000.0).abs() < 1e-6);
+        assert_eq!(risk.beta_weighted_delta, 0.0);
+        let v = analyzer.check_risk_limits(&risk);
+        assert!(has_violation(&v, "beta-weighted delta 40.0%"), "{:?}", v);
+    }
+
+    #[test]
+    fn test_beta_weighting_nets_across_symbols() {
+        let mut analyzer = RiskAnalyzer::new(100_000.0, RiskLimits::default());
+        analyzer.set_betas(HashMap::from([("AAPL".into(), 1.2), ("IWM".into(), 1.1)]));
+        let risk = analyzer.calculate_portfolio_greeks(&offsetting_book());
+        // 1.2 × 20k − 1.1 × 20k = +2k SPY-equivalent delta dollars.
+        assert!((risk.beta_weighted_delta - 2_000.0).abs() < 1e-6);
+        assert!((risk.netted_delta_dollars - 2_000.0).abs() < 1e-6);
+        assert!((risk.gross_delta_dollars - 40_000.0).abs() < 1e-6);
+        let v = analyzer.check_risk_limits(&risk);
+        assert!(!has_violation(&v, "delta"), "{:?}", v);
+    }
+
+    #[test]
+    fn test_missing_beta_counts_gross_for_that_symbol() {
+        let mut analyzer = RiskAnalyzer::new(100_000.0, RiskLimits::default());
+        analyzer.set_betas(HashMap::from([("AAPL".into(), 1.0), ("IWM".into(), f64::NAN)]));
+        assert!(!analyzer.betas().contains_key("IWM"));
+        let risk = analyzer.calculate_portfolio_greeks(&offsetting_book());
+        // AAPL nets to +20k SPY Δ$, IWM's −20k cannot offset it: 20k + 20k.
+        assert!((risk.beta_weighted_delta - 20_000.0).abs() < 1e-6);
+        assert!((risk.netted_delta_dollars - 40_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_beta_scales_single_name_delta() {
+        let mut analyzer = RiskAnalyzer::new(100_000.0, RiskLimits::default());
+        analyzer.set_betas(HashMap::from([("TSLA".into(), 2.0)]));
+        // +$20k TSLA delta dollars is $40k of SPY-equivalent delta.
+        let book = vec![create_test_position_with_greeks(1, "TSLA", 2, 2.0, delta_only(1.0))];
+        let risk = analyzer.calculate_portfolio_greeks(&book);
+        assert!((risk.netted_delta_dollars - 40_000.0).abs() < 1e-6);
+        assert!(has_violation(&analyzer.check_risk_limits(&risk), "beta-weighted delta"));
+    }
+
+    #[test]
+    fn test_gross_delta_backstop_still_applies_when_netted() {
+        let limits = RiskLimits { max_gross_delta: 0.3, ..Default::default() };
+        let mut analyzer = RiskAnalyzer::new(100_000.0, limits);
+        analyzer.set_betas(HashMap::from([("AAPL".into(), 1.0), ("IWM".into(), 1.0)]));
+        let risk = analyzer.calculate_portfolio_greeks(&offsetting_book());
+        assert!(risk.netted_delta_dollars.abs() < 1e-6);
+        let v = analyzer.check_risk_limits(&risk);
+        assert!(has_violation(&v, "gross delta 40.0%"), "{:?}", v);
+        assert!(!has_violation(&v, "beta-weighted"), "{:?}", v);
     }
 
     #[test]
