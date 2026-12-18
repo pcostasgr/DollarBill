@@ -136,6 +136,44 @@ probably acceptable, since it waits for fresh leg marks. Keep it in mind when
 restarting near a stop level, and consider
 skipping the grace when the restart happens well after the open.
 
+
+### 5. Replace tick-sampled volatility in signals, regime and sizing
+
+**Seen:** The tick loop's `sigma` (`compute_historical_vol_ticks`, one sample
+per `VOL_SAMPLE_SECS` = 20 s, buffer of `min_prices_for_hv` = 15 to
+`max_price_buf` = 100 samples, i.e. 5–33 minutes) is wildly noisy. On
+2026-12-18, GLD read 74–241% while its chain IV was 24%. META read 73%, then
+19% after a restart. Item 1 fixed this for risk marks only.
+
+**Where it still drives decisions** (`src/alpaca/live_bot.rs`):
+- `RegimeDetector::detect_from_scalars(sigma, …)`: GLD at 241% is labelled
+  HighVol, which changes which strategies fire and how they are weighted.
+- `registry.generate_all_signals(…, sigma)`: strategy signals and confidence.
+- HV-rank gate `if sigma < hv_floor`: compares minutes of tick vol against a
+  percentile of **22-day daily-close** HV, so the two sides are on different
+  scales.
+- `rough_premium` and the daily-loss estimate (`sigma / √252`) used in sizing.
+- Fallback Black-Scholes prices and `iv_at_fill` for recorded fills, plus the
+  Heston `heston_start` fallback for `model_iv`.
+- `managed_positions(&pos, price, sigma, …)` exit snapshots for single-leg
+  positions (multi-leg structures use broker leg marks).
+
+**Why it matters:** One noisy reading can flip the regime, pass or fail the
+HV gate, and size an entry, all within the same few minutes.
+
+**Options:**
+- Use realized vol from daily closes (e.g. 20-day HV from the bundled or a live
+  daily feed) for regime and the HV gate, so both sides of the gate are on the
+  same scale.
+- Use the chain ATM IV (as `mark_sigma` does) for pricing, premium estimates
+  and `iv_at_fill`.
+- If intraday realized vol is still wanted, sample over a longer window (e.g.
+  5-min bars over a full session) and clamp outliers before annualizing.
+
+**Next step:** Log tick vol, daily HV and chain IV side by side for each symbol
+for a few sessions. Use that to decide which input each consumer should use,
+then change them one at a time, with a backtest or replay for regime and gate
+changes.
 ---
 
 ## Where We Are (September 2026)
