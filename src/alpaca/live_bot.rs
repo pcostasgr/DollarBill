@@ -266,6 +266,10 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     const LEG_MARK_REFRESH_SECS: u64 = 30;
     let mut leg_marks: HashMap<String, f64> = HashMap::new();
     let mut leg_marks_at: Option<Instant> = None;
+    // Leg marks right after the open are still the previous session's last
+    // trades, so structure P&L exits wait this long after the session opens
+    // (or after the bot first sees it open).
+    const OPEN_MARK_GRACE_SECS: u64 = 300;
     let mut last_account_refresh = Instant::now();
 
     // ── Email alerting (P4.2) ─────────────────────────────────────────────
@@ -578,6 +582,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     // pre/post-market, which Alpaca then rejects with a 422. Pessimistic
     // default (closed) until the first clock poll confirms the session is open.
     let mut market_open = false;
+    let mut market_open_at: Option<Instant> = None;
     let mut clock_poll = tokio::time::interval(tokio::time::Duration::from_secs(60));
     'trading: loop {
         let event = tokio::select! {
@@ -607,7 +612,13 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                         let session_closed = DateTime::parse_from_rfc3339(&clock.next_close)
                             .map(|close_ts| now_utc >= close_ts.with_timezone(&Utc))
                             .unwrap_or(false);
+                        let was_open = market_open;
                         market_open = clock.is_open && !session_closed;
+                        if market_open && !was_open {
+                            market_open_at = Some(Instant::now());
+                        } else if !market_open {
+                            market_open_at = None;
+                        }
                     }
                     Err(e) => warn!("Market clock check failed: {} -- keeping prior state (open={})", e, market_open),
                 }
@@ -726,7 +737,19 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                 if open_syms.contains(&sym) {
                     if let Some(pos) = open_positions.get(&sym).cloned() {
                         let multi_leg = pos.legs.len() > 1;
-                        if multi_leg && leg_marks_at.is_none_or(|t| t.elapsed().as_secs() >= LEG_MARK_REFRESH_SECS) {
+                        // Options orders are rejected outside the session, and marks
+                        // there are stale: judge no exits until the market is open.
+                        if !market_open {
+                            debug!("Market closed: exit checks for {} wait for the open", sym);
+                            continue;
+                        }
+                        let marks_settled = market_open_at
+                            .is_some_and(|t| t.elapsed().as_secs() >= OPEN_MARK_GRACE_SECS);
+                        if multi_leg && !marks_settled {
+                            // No marks → structure P&L exits hold; expiry exits still run.
+                            leg_marks.clear();
+                            leg_marks_at = None;
+                        } else if multi_leg && leg_marks_at.is_none_or(|t| t.elapsed().as_secs() >= LEG_MARK_REFRESH_SECS) {
                             leg_marks_at = Some(Instant::now());
                             match client.get_positions().await {
                                 Ok(broker) => {
