@@ -208,6 +208,30 @@ fn mark_sigma(fresh_chain_iv: Option<f64>, last_chain_iv: Option<f64>,
         .or_else(|| tick_sigma.filter(usable))
 }
 
+/// How often each symbol logs its volatility inputs side by side.
+const VOL_COMPARE_LOG_SECS: u64 = 900;
+/// How long fetched daily closes are reused before refetching.
+const DAILY_HV_REFRESH_SECS: u64 = 6 * 3600;
+/// Look-back, in trading days, of the daily realized vol in the comparison log.
+const DAILY_HV_DAYS: usize = 20;
+
+/// Annualized realized vol over the last [`DAILY_HV_DAYS`] daily returns.
+fn daily_hv(closes: &[f64]) -> Option<f64> {
+    let tail = closes.get(closes.len().checked_sub(DAILY_HV_DAYS + 1)?..)?;
+    Some(compute_historical_vol(tail)).filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// One-line restore summary; multi-leg records keep their size on the legs.
+fn restored_position_line(p: &persistence::PositionRecord) -> String {
+    let strategy = p.strategy.as_deref().unwrap_or("—");
+    if p.legs.is_empty() {
+        return format!("{} qty={:.0} @ ${:.2}  [{}]", p.symbol, p.qty, p.entry_price, strategy);
+    }
+    let units = p.legs.iter().map(|l| l.qty.abs()).fold(f64::INFINITY, f64::min);
+    format!("{} {} leg{} ×{:.0} @ ${:.2}  [{}]", p.symbol, p.legs.len(),
+        if p.legs.len() == 1 { "" } else { "s" }, units, p.entry_price, strategy)
+}
+
 /// Build a marked risk snapshot; incomplete marks block entries, never erase risk.
 fn marked_book(records: &HashMap<String, persistence::PositionRecord>,
     marks: &HashMap<String, (f64, f64, Instant)>, now: chrono::DateTime<Utc>)
@@ -278,9 +302,7 @@ pub async fn run_live_bot(
     if !persisted.is_empty() {
         println!("\n📂  {} persisted position(s) restored:", persisted.len());
         for p in &persisted {
-            println!("     {} qty={:.0} @ ${:.2}  [{}]",
-                p.symbol, p.qty, p.entry_price,
-                p.strategy.as_deref().unwrap_or("—"));
+            println!("     {}", restored_position_line(p));
         }
     }
 
@@ -358,6 +380,10 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     let mut remaining_buy_pwr: f64 = buy_pwr;
     let mut risk_marks: HashMap<String, (f64, f64, Instant)> = HashMap::new();
     let mut marking_log = MarkingLogState::default();
+    // Volatility-input comparison log (ROADMAP live follow-up 5): daily closes
+    // per symbol with their fetch time, and the last comparison log time.
+    let mut daily_closes: HashMap<String, (Vec<f64>, Instant)> = HashMap::new();
+    let mut vol_compare_at: HashMap<String, Instant> = HashMap::new();
     // Broker marks per option leg (OCC → price), refreshed at most every
     // LEG_MARK_REFRESH_SECS. Multi-leg exits are judged on these, not on a model.
     const LEG_MARK_REFRESH_SECS: u64 = 30;
@@ -842,6 +868,39 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                     MarkingLog::Restored { blocked_secs } =>
                         info!("Portfolio marking restored after {}s; entries unblocked", blocked_secs),
                 }
+                // ── Volatility inputs side by side (diagnostic only) ──────
+                if vol_compare_at.get(&sym).is_none_or(|t| t.elapsed().as_secs() >= VOL_COMPARE_LOG_SECS) {
+                    vol_compare_at.insert(sym.clone(), Instant::now());
+                    if daily_closes.get(&sym).is_none_or(|(_, t)| t.elapsed().as_secs() >= DAILY_HV_REFRESH_SECS) {
+                        let start = (Utc::now() - chrono::Duration::days(60)).format("%Y-%m-%dT00:00:00Z").to_string();
+                        match client.get_bars(&sym, "1Day", &start, None, None).await {
+                            Ok(bars) => { daily_closes.insert(sym.clone(),
+                                (bars.iter().map(|b| b.c).collect(), Instant::now())); }
+                            Err(e) => debug!("Daily bars for {} unavailable: {}", sym, e),
+                        }
+                    }
+                    let hv_d = daily_closes.get(&sym).and_then(|(c, _)| daily_hv(c));
+                    let iv_age = iv_cache.read().unwrap().age_secs(&sym);
+                    let floor = vol_p40_threshold.get(&sym).copied();
+                    let trend = match prices.len() {
+                        n if n >= 2 => (prices[n - 1] / prices[0] - 1.0) / 0.10,
+                        _ => 0.0,
+                    };
+                    let pct = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{:.1}%", v * 100.0));
+                    let gate = |v: Option<f64>| match (v, floor) {
+                        (Some(v), Some(f)) => if v < f { "fail" } else { "pass" },
+                        _ => "n/a",
+                    };
+                    let regime = |v: Option<f64>| v.map_or("n/a".to_string(),
+                        |v| format!("{:?}", RegimeDetector::detect_from_scalars(v, trend)));
+                    let tick = (warmed_up && valid_sigma).then_some(sigma);
+                    info!("VOLCMP {} tick={} (n={}) daily_hv{}={} chain_iv={} (age {}) mark={} \
+                        hv_floor={} gate tick/daily={}/{} regime tick/daily={}/{}",
+                        sym, pct(tick), samples.len(), DAILY_HV_DAYS, pct(hv_d), pct(live_iv),
+                        iv_age.map_or("n/a".to_string(), |a| format!("{}s", a)), pct(mark_vol),
+                        pct(floor), gate(tick), gate(hv_d), regime(tick), regime(hv_d));
+                }
+
                 let risk_ready = match marked {
                     Ok(book) => { pm.update_positions(book); true }
                     Err(_) => false,
@@ -1635,5 +1694,33 @@ mod math_tests {
         assert_eq!(risk.net_exposure,12500.0);
         let stale=HashMap::from([("MSFT".into(),(500.0,0.3,Instant::now()-std::time::Duration::from_secs(121)))]);
         assert!(marked_book(&records,&stale,now).is_err());
+    }
+
+    #[test]
+    fn restored_line_shows_legs_for_structures() {
+        let leg = |occ: &str, qty: f64| persistence::PositionLegRecord {
+            occ_symbol: occ.into(), qty, entry_price: 1.0 };
+        let mut p = persistence::PositionRecord {
+            symbol: "AAPL".into(), qty: 0.0, entry_price: 7.75, entry_date: String::new(),
+            strategy: Some("Breakout".into()), expires_at: None, premium_collected: None,
+            occ_symbol: None, roll_count: 0,
+            legs: vec![leg("a", 2.0), leg("b", -2.0), leg("c", -2.0), leg("d", 2.0)],
+        };
+        assert_eq!(restored_position_line(&p), "AAPL 4 legs ×2 @ $7.75  [Breakout]");
+        p.legs.clear();
+        p.qty = 3.0;
+        assert_eq!(restored_position_line(&p), "AAPL qty=3 @ $7.75  [Breakout]");
+    }
+
+    #[test]
+    fn daily_hv_needs_full_window_and_uses_the_tail() {
+        assert_eq!(daily_hv(&[100.0; DAILY_HV_DAYS]), None);
+        // Flat history then alternating ±1%: only the tail counts.
+        let mut closes = vec![50.0; 30];
+        closes.extend((0..=DAILY_HV_DAYS).map(|i| if i % 2 == 0 { 100.0 } else { 101.0 }));
+        let hv = daily_hv(&closes).unwrap();
+        let tail = &closes[closes.len() - DAILY_HV_DAYS - 1..];
+        assert_eq!(hv, compute_historical_vol(tail));
+        assert!(hv > 0.1 && hv < 0.3, "{hv}");
     }
 }

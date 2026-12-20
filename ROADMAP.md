@@ -112,7 +112,7 @@ the reason changes, then every `MARK_BLOCK_REMIND_SECS` (60 s) with the blocked
 time and number of suppressed repeats. It logs one `info` line when marking is
 restored. Per-tick repeats go to `debug`, tagged with the symbol.
 
-### 3. Show leg quantities for restored multi-leg positions
+### 3. Show leg quantities for restored multi-leg positions — ✅ resolved
 
 **Seen:** The startup listing prints `AAPL qty=0 @ $7.75 [Breakout]` for each
 iron butterfly. Multi-leg records keep their quantities on `legs`, so the
@@ -121,6 +121,9 @@ top-level `qty` is 0.
 **Fix:** In `run_live_bot`'s restore printout (`src/alpaca/live_bot.rs`, the
 `📂 persisted position(s) restored` block), print the structure's leg count and
 quantity (e.g. `AAPL 4 legs ×1 @ $7.75`) when `legs` is non-empty.
+
+**Done:** `restored_position_line` prints `AAPL 4 legs ×2 @ $7.75 [Breakout]`,
+with the unit count taken as the smallest |qty| across legs.
 
 ### 4. Note: P&L exit grace starts at process start
 
@@ -169,6 +172,13 @@ HV gate, and size an entry, all within the same few minutes.
 for a few sessions. Use that to decide which input each consumer should use,
 then change them one at a time, with a backtest or replay for regime and gate
 changes.
+
+**Logging in place:** every `VOL_COMPARE_LOG_SECS` (15 min) per symbol the bot
+logs a `VOLCMP` info line: tick vol (with sample count), 20-day daily HV from
+live Alpaca daily bars (IEX feed, refetched every 6 h), chain ATM IV and its
+age, the risk-mark vol, the HV-gate floor, and the gate result and regime
+under both tick vol and daily HV. Collect with
+`journalctl -u dollarbill.service | grep VOLCMP`. It changes no decisions.
 ---
 
 ## Where We Are (September 2026)
