@@ -218,6 +218,35 @@ const DAILY_HV_REFRESH_SECS: u64 = 6 * 3600;
 /// Look-back, in trading days, of the daily realized vol in the comparison log.
 const DAILY_HV_DAYS: usize = 20;
 
+/// Leg marks right after the open are still the previous session's last
+/// trades, so structure P&L exits wait this long after the 09:30 open. A bot
+/// that first sees the session open later waits only for what remains.
+const OPEN_MARK_GRACE_SECS: u64 = 300;
+
+/// Seconds since today's 09:30 regular-session open, from an Alpaca clock
+/// timestamp (RFC 3339 in exchange-local time, e.g. `…T10:15:00-05:00`).
+/// `None` if it does not parse, is not in US Eastern time (EST/EDT offset),
+/// or is before the open; callers then keep the full grace.
+fn secs_since_session_open(clock_timestamp: &str) -> Option<u64> {
+    let now = chrono::DateTime::parse_from_rfc3339(clock_timestamp).ok()?;
+    if !matches!(now.offset().local_minus_utc(), -18_000 | -14_400) {
+        return None;
+    }
+    let open = now.date_naive().and_hms_opt(9, 30, 0)?
+        .and_local_timezone(*now.offset()).single()?;
+    u64::try_from((now - open).num_seconds()).ok()
+}
+
+/// When the structure-exit grace window should count from, given how long
+/// the session has been open when the bot first sees it open. A restart late
+/// in the session gets no grace, because broker leg marks are already
+/// current-session prices.
+fn grace_anchor(now: Instant, secs_since_open: Option<u64>) -> Instant {
+    secs_since_open
+        .and_then(|s| now.checked_sub(std::time::Duration::from_secs(s)))
+        .unwrap_or(now)
+}
+
 /// Annualized realized vol over the last [`DAILY_HV_DAYS`] daily returns.
 fn daily_hv(closes: &[f64]) -> Option<f64> {
     let tail = closes.get(closes.len().checked_sub(DAILY_HV_DAYS + 1)?..)?;
@@ -394,10 +423,6 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     const LEG_MARK_REFRESH_SECS: u64 = 30;
     let mut leg_marks: HashMap<String, f64> = HashMap::new();
     let mut leg_marks_at: Option<Instant> = None;
-    // Leg marks right after the open are still the previous session's last
-    // trades, so structure P&L exits wait this long after the session opens
-    // (or after the bot first sees it open).
-    const OPEN_MARK_GRACE_SECS: u64 = 300;
     let mut last_account_refresh = Instant::now();
 
     // ── Email alerting (P4.2) ─────────────────────────────────────────────
@@ -746,7 +771,16 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                         let was_open = market_open;
                         market_open = clock.is_open && !session_closed;
                         if market_open && !was_open {
-                            market_open_at = Some(Instant::now());
+                            let since_open = secs_since_session_open(&clock.timestamp);
+                            let anchor = grace_anchor(Instant::now(), since_open);
+                            let held = OPEN_MARK_GRACE_SECS.saturating_sub(anchor.elapsed().as_secs());
+                            if held > 0 {
+                                info!("Market open: structure P&L exits wait {}s for current-session leg marks", held);
+                            } else {
+                                info!("Market open for {}s: structure P&L exits active, no mark grace",
+                                    since_open.unwrap_or(0));
+                            }
+                            market_open_at = Some(anchor);
                         } else if !market_open {
                             market_open_at = None;
                         }
@@ -1585,6 +1619,30 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
 #[cfg(test)]
 mod math_tests {
     use super::*;
+
+    #[test]
+    fn session_open_offset_from_eastern_clock_timestamp() {
+        assert_eq!(secs_since_session_open("2026-12-21T09:30:00-05:00"), Some(0));
+        assert_eq!(secs_since_session_open("2026-12-21T11:15:30.123456789-05:00"), Some(6330));
+        assert_eq!(secs_since_session_open("2026-07-06T09:35:00-04:00"), Some(300));
+        assert_eq!(secs_since_session_open("2026-12-21T09:29:59-05:00"), None);
+        // UTC or unparsable timestamps keep the full grace.
+        assert_eq!(secs_since_session_open("2026-12-21T16:00:00Z"), None);
+        assert_eq!(secs_since_session_open("garbage"), None);
+    }
+
+    #[test]
+    fn grace_is_skipped_only_when_the_session_is_already_old() {
+        let now = Instant::now();
+        let held = |since: Option<u64>| {
+            let anchor = grace_anchor(now, since);
+            OPEN_MARK_GRACE_SECS.saturating_sub(now.duration_since(anchor).as_secs())
+        };
+        assert_eq!(held(None), 300);       // unknown → full grace
+        assert_eq!(held(Some(0)), 300);    // seen at the bell
+        assert_eq!(held(Some(120)), 180);  // restart 2 min after the open
+        assert_eq!(held(Some(3600)), 0);   // restart an hour in
+    }
     use crate::alpaca::types::{OptionsOrderRequest, OptionsLeg, OrderSide, OrderType, TimeInForce};
 
     fn order(legs: Vec<OptionsLeg>) -> OptionsOrderRequest {

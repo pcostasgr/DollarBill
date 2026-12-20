@@ -125,14 +125,20 @@ quantity (e.g. `AAPL 4 legs ×1 @ $7.75`) when `legs` is non-empty.
 **Done:** `restored_position_line` prints `AAPL 4 legs ×2 @ $7.75 [Breakout]`,
 with the unit count taken as the smallest |qty| across legs.
 
-### 4. Note: P&L exit grace starts at process start
+### 4. P&L exit grace started at process start — ✅ resolved
 
-After a restart mid-session, `market_open_at` is set when the bot first sees the
-market open. That means `OPEN_MARK_GRACE_SECS` (300 s) holds structure P&L exits
-for 5 minutes after **every restart**, not only after the opening bell. This is
-probably acceptable, since it waits for fresh leg marks. Keep it in mind when
-restarting near a stop level, and consider
-skipping the grace when the restart happens well after the open.
+**Was:** `market_open_at` was set when the bot first saw the market open, so
+`OPEN_MARK_GRACE_SECS` (300 s) held structure P&L exits for 5 minutes after
+**every restart**, even hours into the session, a risk when restarting near
+a stop level.
+
+**Now:** the grace counts from the 09:30 ET session open, taken from the
+Alpaca clock timestamp (`secs_since_session_open`, `grace_anchor`). Seen at
+the bell: the full 300 s. Restart 2 minutes after the open: 180 s. Restart
+later: no grace. If the timestamp is not in US Eastern time or does not
+parse, the full grace applies. On the first open the bot logs either
+`Market open: structure P&L exits wait Ns…` or `Market open for Ns: …no mark
+grace`. Early-close days don't matter, since only the open time is used.
 
 
 ### 5. Replace tick-sampled volatility in signals, regime and sizing
@@ -179,6 +185,12 @@ live Alpaca daily bars (IEX feed, refetched every 6 h), chain ATM IV and its
 age, the risk-mark vol, the HV-gate floor, and the gate result and regime
 under both tick vol and daily HV. Collect with
 `journalctl -u dollarbill.service | grep VOLCMP`. It changes no decisions.
+
+**Status (2026-12-20):** the `VOLCMP` logging is deployed (restart 09:17 CET),
+but the market was closed over the weekend, so no lines are logged yet.
+Collection starts with the Monday 2026-12-21 session. Also check then:
+portfolio theta per day and vega per vol point (d13d9c4) against Alpaca
+snapshot Greeks, and the new open-time grace log line from item 4.
 ---
 
 ## Where We Are (September 2026)
