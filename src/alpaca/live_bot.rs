@@ -208,6 +208,9 @@ fn mark_sigma(fresh_chain_iv: Option<f64>, last_chain_iv: Option<f64>,
         .or_else(|| tick_sigma.filter(usable))
 }
 
+/// Days of option assignment/exercise activity reviewed at startup.
+const ASSIGNMENT_LOOKBACK_DAYS: i64 = 7;
+
 /// How often each symbol logs its volatility inputs side by side.
 const VOL_COMPARE_LOG_SECS: u64 = 900;
 /// How long fetched daily closes are reused before refetching.
@@ -221,15 +224,17 @@ fn daily_hv(closes: &[f64]) -> Option<f64> {
     Some(compute_historical_vol(tail)).filter(|v| v.is_finite() && *v > 0.0)
 }
 
-/// One-line restore summary; multi-leg records keep their size on the legs.
+/// One-line restore summary; multi-leg records keep their size on the legs,
+/// and their price is the net premium (positive = credit, negative = debit).
 fn restored_position_line(p: &persistence::PositionRecord) -> String {
     let strategy = p.strategy.as_deref().unwrap_or("—");
     if p.legs.is_empty() {
         return format!("{} qty={:.0} @ ${:.2}  [{}]", p.symbol, p.qty, p.entry_price, strategy);
     }
     let units = p.legs.iter().map(|l| l.qty.abs()).fold(f64::INFINITY, f64::min);
-    format!("{} {} leg{} ×{:.0} @ ${:.2}  [{}]", p.symbol, p.legs.len(),
-        if p.legs.len() == 1 { "" } else { "s" }, units, p.entry_price, strategy)
+    let side = if p.entry_price < 0.0 { "debit" } else { "credit" };
+    format!("{} {} leg{} ×{:.0}, {} ${:.2}  [{}]", p.symbol, p.legs.len(),
+        if p.legs.len() == 1 { "" } else { "s" }, units, side, p.entry_price.abs(), strategy)
 }
 
 /// Build a marked risk snapshot; incomplete marks block entries, never erase risk.
@@ -676,7 +681,10 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
     // checks. OPASN = option assigned against us (short put exercised), OPEXC =
     // option exercised by us (long call/put).  Log any recent assignments so
     // operators can confirm the liquidation above handled them.
-    match client.get_account_activities(&["OPASN", "OPEXC"], None).await {
+    // Only recent activity: the feed's full history repeats old warnings at every start.
+    let activity_since = (Utc::now() - chrono::Duration::days(ASSIGNMENT_LOOKBACK_DAYS))
+        .format("%Y-%m-%d").to_string();
+    match client.get_account_activities(&["OPASN", "OPEXC"], Some(&activity_since)).await {
         Ok(activities) => {
             let relevant: Vec<_> = activities.iter()
                 .filter(|a| a.activity_type == "OPASN" || a.activity_type == "OPEXC")
@@ -692,7 +700,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                     }
                 }
             } else {
-                println!("✅ No recent OPASN/OPEXC activity found");
+                println!("✅ No OPASN/OPEXC activity in the last {} days", ASSIGNMENT_LOOKBACK_DAYS);
             }
         }
         Err(e) => eprintln!("⚠️  Activity feed unavailable (non-critical): {}", e),
@@ -908,7 +916,7 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                 if risk_ready {
                     let risk = pm.get_portfolio_risk();
                     port_delta = risk.total_delta; port_gamma = risk.total_gamma;
-                    port_vega = risk.total_vega; port_theta = risk.total_theta;
+                    port_vega = risk.vega_per_vol_point(); port_theta = risk.theta_per_day();
                 }
                 if open_syms.contains(&sym) {
                     if let Some(pos) = open_positions.get(&sym).cloned() {
@@ -1357,14 +1365,12 @@ profit_target={:.0}% stop_loss={:.0}% max_days={} vol_pct={:.0}%",
                                     let risk = pm.get_portfolio_risk();
                                     port_delta = risk.total_delta;
                                     port_gamma = risk.total_gamma;
-                                    port_vega  = risk.total_vega;
-                                    port_theta = risk.total_theta;
-                                    info!("Portfolio risk after order: Δ={:.3} Γ={:.4} Vega={:.2} Theta={:.2}",
-                                        risk.total_delta, risk.total_gamma,
-                                        risk.total_vega, risk.total_theta);
-                                    println!("  📐 Portfolio risk:  Δ={:.3}  Γ={:.4}  Vega={:.2}  Theta={:.2}  NetExp=${:.0}",
-                                        risk.total_delta, risk.total_gamma,
-                                        risk.total_vega, risk.total_theta,
+                                    port_vega  = risk.vega_per_vol_point();
+                                    port_theta = risk.theta_per_day();
+                                    info!("Portfolio risk after order: Δ={:.3} Γ={:.4} Vega=${:.0}/vol-pt Theta=${:.0}/day",
+                                        risk.total_delta, risk.total_gamma, port_vega, port_theta);
+                                    println!("  📐 Portfolio risk:  Δ={:.3}  Γ={:.4}  Vega=${:.0}/vol-pt  Theta=${:.0}/day  NetExp=${:.0}",
+                                        risk.total_delta, risk.total_gamma, port_vega, port_theta,
                                         risk.net_exposure);
                                     // Issue a hedge alert if portfolio delta is too large
                                     let delta_limit = pm.capital() * pm.config().risk_limits.max_portfolio_delta;
@@ -1706,9 +1712,12 @@ mod math_tests {
             occ_symbol: None, roll_count: 0,
             legs: vec![leg("a", 2.0), leg("b", -2.0), leg("c", -2.0), leg("d", 2.0)],
         };
-        assert_eq!(restored_position_line(&p), "AAPL 4 legs ×2 @ $7.75  [Breakout]");
+        assert_eq!(restored_position_line(&p), "AAPL 4 legs ×2, credit $7.75  [Breakout]");
+        p.entry_price = -10.49;
+        assert_eq!(restored_position_line(&p), "AAPL 4 legs ×2, debit $10.49  [Breakout]");
         p.legs.clear();
         p.qty = 3.0;
+        p.entry_price = 7.75;
         assert_eq!(restored_position_line(&p), "AAPL qty=3 @ $7.75  [Breakout]");
     }
 

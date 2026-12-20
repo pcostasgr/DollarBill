@@ -229,7 +229,7 @@ fn render_greeks(f: &mut ratatui::Frame, app: &App, area: Rect) {
         Span::raw("  |  Γ "),
         Span::styled(format!("{:.4}", s.portfolio_gamma), Style::default().fg(Color::Cyan)),
         Span::raw("  |  Vega "),
-        Span::styled(format!("${:.0}", s.portfolio_vega), Style::default().fg(Color::Magenta)),
+        Span::styled(format!("${:.0}/vol-pt", s.portfolio_vega), Style::default().fg(Color::Magenta)),
         Span::raw("  |  Θ "),
         Span::styled(format!("${:.0}/day", s.portfolio_theta), Style::default().fg(Color::Red)),
     ]);

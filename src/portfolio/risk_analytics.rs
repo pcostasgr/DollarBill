@@ -36,6 +36,15 @@ pub struct PortfolioRisk {
     pub charm_loss_1day: f64,
 }
 
+impl PortfolioRisk {
+    /// Dollar theta per calendar day. Black-Scholes theta is per year.
+    pub fn theta_per_day(&self) -> f64 { self.total_theta / 365.0 }
+
+    /// Dollar P&L for a one-point (0.01) move in implied volatility.
+    /// Black-Scholes vega is per 1.00 of volatility.
+    pub fn vega_per_vol_point(&self) -> f64 { self.total_vega / 100.0 }
+}
+
 impl Default for PortfolioRisk {
     fn default() -> Self {
         Self {
@@ -499,6 +508,8 @@ mod tests {
         // Check that other Greeks are calculated
         assert!(risk.total_gamma > 0.0);
         assert!(risk.total_theta < 0.0);
+        assert!((risk.theta_per_day() * 365.0 - risk.total_theta).abs() < 1e-9);
+        assert!((risk.vega_per_vol_point() * 100.0 - risk.total_vega).abs() < 1e-9);
         assert!(risk.total_vega > 0.0);
     }
 

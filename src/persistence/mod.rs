@@ -27,7 +27,9 @@ pub struct BotStatus {
     pub last_signals:         HashMap<String, String>,
     pub portfolio_delta:      f64,
     pub portfolio_gamma:      f64,
+    /// Dollars per one-point (0.01) implied-volatility move.
     pub portfolio_vega:       f64,
+    /// Dollars per calendar day.
     pub portfolio_theta:      f64,
 }
 

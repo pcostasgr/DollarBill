@@ -12,6 +12,12 @@ fn nonnegative_number(value: &str) -> Result<f64, String> {
     Ok(number)
 }
 
+/// Net premium per structure unit: positive is a credit received, negative a
+/// debit paid. `legs` carry signed contract counts (buy > 0, sell < 0).
+pub(super) fn net_premium(legs: &[PositionLegRecord], units: f64) -> f64 {
+    legs.iter().map(|l| -l.qty * l.entry_price).sum::<f64>() / units.max(1.0)
+}
+
 pub(super) fn reconcile_positions(
     broker: &[super::types::Position], persisted: &[PositionRecord], now: &str,
 ) -> Result<Vec<PositionRecord>, String> {
@@ -46,6 +52,12 @@ pub(super) fn reconcile_positions(
                 record.qty = 0.0; // No single signed quantity describes a spread.
             }
         }
+    }
+    // The first leg seeded the record's price; a structure's price is its net premium.
+    for record in records.values_mut().filter(|r| r.legs.len() > 1) {
+        let units = record.legs.iter().map(|l| l.qty.abs()).fold(f64::INFINITY, f64::min);
+        record.entry_price = net_premium(&record.legs, units);
+        record.premium_collected = Some(record.entry_price);
     }
     Ok(records.into_values().collect())
 }
@@ -83,7 +95,7 @@ pub(super) fn position_from_fill(
     let qty = if single { legs[0].qty } else { nonnegative_number(&order.filled_qty)? };
     let price = if single { legs[0].entry_price } else {
         // Aggregate net premium for display; management uses the actual legs.
-        legs.iter().map(|l| -l.qty * l.entry_price).sum::<f64>() / qty.max(1.0)
+        net_premium(&legs, qty)
     };
     let expires_at = legs.iter().filter_map(|l| parse_occ(&l.occ_symbol).map(|p| p.expiry_str)).min();
     Ok(Some(PositionRecord {
@@ -304,5 +316,28 @@ mod tests {
         assert_eq!(records[0].symbol, "AAPL");
         assert_eq!(records[0].legs[0].qty, -2.0);
         assert_eq!(records[0].legs[1].qty, 2.0);
+    }
+
+    #[test]
+    fn reconciled_structure_is_priced_at_net_premium_not_first_leg() {
+        let broker_position = |symbol: &str, side: &str, price: &str| serde_json::from_value(serde_json::json!({
+            "asset_id":"a1", "symbol":symbol, "exchange":"OPRA", "asset_class":"us_option",
+            "avg_entry_price":price, "qty":"2", "side":side, "market_value":"0", "cost_basis":"0",
+            "unrealized_pl":"0", "unrealized_plpc":"0", "unrealized_intraday_pl":"0",
+            "unrealized_intraday_plpc":"0", "current_price":"2", "lastday_price":"2", "change_today":"0"
+        })).unwrap();
+        // Short 100 put at 2.50, long 95 put at 1.00, two units: credit 1.50 per unit.
+        let credit = vec![broker_position("AAPL300215P00100000", "short", "2.5"),
+            broker_position("AAPL300215P00095000", "long", "1.0")];
+        let records = reconcile_positions(&credit, &[spread()], "now").unwrap();
+        assert!((records[0].entry_price - 1.5).abs() < 1e-12);
+        assert_eq!(records[0].premium_collected, Some(records[0].entry_price));
+        // Same legs reversed: a debit, recorded as negative.
+        let debit = vec![broker_position("AAPL300215P00100000", "long", "2.5"),
+            broker_position("AAPL300215P00095000", "short", "1.0")];
+        let records = reconcile_positions(&debit, &[spread()], "now").unwrap();
+        assert!((records[0].entry_price + 1.5).abs() < 1e-12);
+        // Matches the price a fresh fill of the credit spread records.
+        assert!((spread().entry_price - net_premium(&spread().legs, 2.0)).abs() < 1e-12);
     }
 }

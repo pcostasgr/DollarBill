@@ -325,8 +325,8 @@ impl PortfolioManager {
         println!("\n⚠️  Risk Metrics:");
         println!("   Total Delta:         {:.2}", risk.total_delta);
         println!("   Total Gamma:         {:.2}", risk.total_gamma);
-        println!("   Total Theta:         {:.2}", risk.total_theta);
-        println!("   Total Vega:          {:.2}", risk.total_vega);
+        println!("   Theta:               ${:.2}/day", risk.theta_per_day());
+        println!("   Vega:                ${:.2}/vol-pt", risk.vega_per_vol_point());
         println!("   Net Exposure:        ${:.2}", risk.net_exposure);
         println!("   Gross Exposure:      ${:.2}", risk.gross_exposure);
         println!("   1-day stress VaR95:  ${:.2}", risk.var_95);
